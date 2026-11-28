@@ -76,6 +76,15 @@ function roundPi(n: number): number {
 
 const categoryEnum = z.enum(schema.CATEGORIES);
 const gigStatusEnum = z.enum(["active", "paused"]);
+/**
+ * Status a gig can carry in responses. The DB column also holds
+ * "deleted" (soft delete), so response shapes must accept it even though
+ * list endpoints filter deleted gigs out — otherwise the drizzle row type
+ * ("active" | "paused" | "deleted") is not assignable to the shape.
+ * The pause/reactivate REQUEST keeps gigStatusEnum (active/paused only);
+ * deletion stays on deleteGig.
+ */
+const gigStatusResponseEnum = z.enum(["active", "paused", "deleted"]);
 const orderStatusEnum = z.enum([
   "awaiting_delivery",
   "delivered",
@@ -776,7 +785,7 @@ const gigShape = z.object({
   category: categoryEnum,
   pricePi: z.number(),
   deliveryDays: z.number(),
-  status: gigStatusEnum,
+  status: gigStatusResponseEnum,
   createdAt: z.string(),
   /** Optional uploaded cover image (base64 data URL); null shows the category CatTile. */
   coverImage: z.string().nullable(),
@@ -843,6 +852,46 @@ const reviewShape = z.object({
 const listGigsResponse = z.object({ gigs: z.array(gigShape) });
 const okResponse = z.object({ ok: z.literal(true) });
 
+/**
+ * One gig row shaped for the client, with its own rating/order counts
+ * plus the seller's live stats (rating, completed orders, verified badge,
+ * rank). Shared by listGigs and listFavorites so cards always agree.
+ */
+function gigWithStats(
+  g: GigRow,
+  reviewRows: ReviewRow[],
+  orderRows: OrderRow[],
+  gigRows: GigRow[],
+) {
+  const rs = reviewRows.filter((r) => r.gigId === g.id);
+  const os = orderRows.filter((o) => o.gigId === g.id);
+  const seller = sellerStatsFor(g.sellerPiUid, orderRows, reviewRows, gigRows);
+  return {
+    id: g.id,
+    sellerName: g.sellerName,
+    sellerPiUid: g.sellerPiUid,
+    title: g.title,
+    description: g.description,
+    category: g.category,
+    pricePi: g.pricePi,
+    deliveryDays: g.deliveryDays,
+    status: g.status,
+    createdAt: g.createdAt.toISOString(),
+    coverImage: g.coverImage ?? null,
+    customCategory: g.customCategory ?? null,
+    avgRating: rs.length
+      ? Math.round((rs.reduce((s, r) => s + r.rating, 0) / rs.length) * 10) / 10
+      : null,
+    reviewCount: rs.length,
+    orderCount: os.filter((o) => o.status !== "cancelled").length,
+    sellerAvgRating: seller.avgRating,
+    sellerReviewCount: seller.reviewCount,
+    sellerCompletedOrders: seller.completedOrders,
+    sellerVerified: seller.verified,
+    sellerRank: seller.rank,
+  };
+}
+
 export const Actions = {
   piLogin: defineAction({
     description:
@@ -899,35 +948,7 @@ export const Actions = {
             g.sellerName.toLowerCase().includes(q),
         )
         .slice(0, args.limit)
-        .map((g) => {
-          const rs = reviewRows.filter((r) => r.gigId === g.id);
-          const os = orderRows.filter((o) => o.gigId === g.id);
-          const seller = sellerStatsFor(g.sellerPiUid, orderRows, reviewRows, gigRows);
-          return {
-            id: g.id,
-            sellerName: g.sellerName,
-            sellerPiUid: g.sellerPiUid,
-            title: g.title,
-            description: g.description,
-            category: g.category,
-            pricePi: g.pricePi,
-            deliveryDays: g.deliveryDays,
-            status: g.status,
-            createdAt: g.createdAt.toISOString(),
-            coverImage: g.coverImage ?? null,
-            customCategory: g.customCategory ?? null,
-            avgRating: rs.length
-              ? Math.round((rs.reduce((s, r) => s + r.rating, 0) / rs.length) * 10) / 10
-              : null,
-            reviewCount: rs.length,
-            orderCount: os.filter((o) => o.status !== "cancelled").length,
-            sellerAvgRating: seller.avgRating,
-            sellerReviewCount: seller.reviewCount,
-            sellerCompletedOrders: seller.completedOrders,
-            sellerVerified: seller.verified,
-            sellerRank: seller.rank,
-          };
-        });
+        .map((g) => gigWithStats(g, reviewRows, orderRows, gigRows));
       return { gigs };
     },
   }),
@@ -1920,6 +1941,82 @@ export const Actions = {
     },
   }),
 
+  toggleFavorite: defineAction({
+    description:
+      "Saves a gig to the signed-in user's favorites, or removes it if it is already saved; returns the new saved state.",
+    request: z.object({
+      auth: piAuthShape,
+      gigId: z.number().int().positive(),
+    }),
+    response: z.object({ saved: z.boolean() }),
+    async handler(ctx, args) {
+      const user = await requirePiUser(ctx, args.auth);
+      const db = ctx.db<typeof schema>();
+      const gig = await db
+        .select()
+        .from(schema.gigs)
+        .where(eq(schema.gigs.id, args.gigId))
+        .limit(1);
+      if (!gig[0] || gig[0].status === "deleted")
+        throw new Error("الخدمة مش موجودة");
+      const existing = await db
+        .select()
+        .from(schema.favorites)
+        .where(
+          and(
+            eq(schema.favorites.userPiUid, user.piUid),
+            eq(schema.favorites.gigId, args.gigId),
+          ),
+        )
+        .limit(1);
+      if (existing[0]) {
+        await db
+          .delete(schema.favorites)
+          .where(eq(schema.favorites.id, existing[0].id));
+        ctx.invalidateQueries();
+        return { saved: false };
+      }
+      await db
+        .insert(schema.favorites)
+        .values({ userPiUid: user.piUid, gigId: args.gigId });
+      ctx.invalidateQueries();
+      return { saved: true };
+    },
+  }),
+
+  listFavorites: defineAction({
+    description:
+      "Lists the signed-in user's saved gigs, newest saved first, with the same seller stats as listGigs; deleted gigs are skipped.",
+    request: z.object({
+      auth: piAuthShape,
+      limit: z.number().int().positive().max(100).default(50),
+    }),
+    response: z.object({ favorites: z.array(gigShape) }),
+    async handler(ctx, args) {
+      const user = await requirePiUser(ctx, args.auth);
+      const db = ctx.db<typeof schema>();
+      const [favRows, gigRows, reviewRows, orderRows] = await Promise.all([
+        db
+          .select()
+          .from(schema.favorites)
+          .where(eq(schema.favorites.userPiUid, user.piUid))
+          .orderBy(desc(schema.favorites.id)),
+        db.select().from(schema.gigs).orderBy(desc(schema.gigs.id)),
+        db.select().from(schema.reviews),
+        db.select().from(schema.orders),
+      ]);
+      const gigById = new Map(gigRows.map((g) => [g.id, g]));
+      // The limit applies AFTER skipping deleted gigs, so a deleted favorite
+      // never eats a visible slot.
+      const favorites = favRows
+        .map((f) => gigById.get(f.gigId))
+        .filter((g): g is GigRow => g != null && g.status !== "deleted")
+        .map((g) => gigWithStats(g, reviewRows, orderRows, gigRows))
+        .slice(0, args.limit);
+      return { favorites };
+    },
+  }),
+
   getFreelancerProfile: defineAction({
     description:
       "Returns a freelancer's public profile by Pi uid: bio, portfolio gallery, their gigs, rating aggregates, completed order count, recent reviews, and whether they earned the verified badge.",
@@ -2625,7 +2722,7 @@ export const Actions = {
         .regex(/^G[A-Z2-7]{55}$/, "عنوان المحفظة مش صحيح — لازم يبدأ بـ G ويكون 56 حرف"),
     }),
     response: okResponse,
-    async handler(ctx, args) {
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const user = await requirePiUser(ctx, args.auth);
       const db = ctx.db<typeof schema>();
       await db

@@ -356,3 +356,20 @@ export const notifications = sqliteTable("notifications", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+/**
+ * Saved gigs / favorites (2026-11-29, Ahmed: "حلوه دي"): a client taps the
+ * heart on a gig they like and it lands in their favorites list, so they
+ * can come back to it later instead of searching again. One row per
+ * (user, gig) — the unique index in migration 0012 enforces that.
+ */
+export const favorites = sqliteTable("favorites", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  userPiUid: text("user_pi_uid").notNull(),
+  gigId: integer("gig_id")
+    .notNull()
+    .references(() => gigs.id),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});

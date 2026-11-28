@@ -360,6 +360,15 @@ const ar = {
   publishCta: "+ انشر خدمتك",
   categoryFilterNote: (label: string) => `بتشوف قسم ${label} بس — `,
   showAll: "شوف الكل",
+  rowPrev: "السابق",
+  rowNext: "التالي",
+  favorites: "المفضلة",
+  allGigs: "الكل",
+  favAdd: "احفظ الخدمة في المفضلة",
+  favRemove: "شيل الخدمة من المفضلة",
+  emptyFavoritesTitle: "لسه مفيش حاجة محفوظة",
+  emptyFavoritesBody:
+    "دوس على القلب ♥ في أي خدمة تعجبك، وهتلاقيها محفوظة هنا.",
   loadingGigs: "بنحمّل الخدمات…",
   loadError: "حصلت مشكلة في التحميل. حدّث الصفحة وحاول تاني.",
   emptyGigsTitle: "لسه مفيش خدمات هنا",
@@ -804,6 +813,15 @@ const en: Dict = {
   publishCta: "+ Post your gig",
   categoryFilterNote: (label) => `Showing the ${label} category only — `,
   showAll: "Show all",
+  rowPrev: "Previous",
+  rowNext: "Next",
+  favorites: "Favorites",
+  allGigs: "All",
+  favAdd: "Save this gig to favorites",
+  favRemove: "Remove this gig from favorites",
+  emptyFavoritesTitle: "Nothing saved yet",
+  emptyFavoritesBody:
+    "Tap the heart ♥ on any gig you like and you'll find it saved here.",
   loadingGigs: "Loading gigs…",
   loadError: "Something went wrong while loading. Refresh the page and try again.",
   emptyGigsTitle: "No gigs here yet",
@@ -1132,6 +1150,172 @@ const I18nCtx = createContext<{
 
 function useI18n() {
   return useContext(I18nCtx);
+}
+
+/* ------------------------------------------------------------------ */
+/* Favorites: the heart on gig cards + the "المفضلة" filter.          */
+/* ------------------------------------------------------------------ */
+
+type FavoritesValue = {
+  savedIds: ReadonlySet<number>;
+  isSaved: (gigId: number) => boolean;
+  toggle: (gigId: number) => void;
+  /** Demo mode and logged-in users can save; logged-out users get the login hint instead. */
+  canSave: boolean;
+};
+
+const FavoritesCtx = createContext<FavoritesValue>({
+  savedIds: new Set(),
+  isSaved: () => false,
+  toggle: () => {},
+  canSave: false,
+});
+
+function useFavorites() {
+  return useContext(FavoritesCtx);
+}
+
+// Demo seeds: the first two demo gigs (logo design + social designs) are
+// saved, so the Favorites filter shows something right away.
+const DEMO_FAVORITE_SEED = [101, 102];
+
+function FavoritesProvider({
+  session,
+  demo,
+  children,
+}: {
+  session: PiSession | null;
+  demo: boolean;
+  children: ReactNode;
+}) {
+  const queryClient = useQueryClient();
+  const [demoSaved, setDemoSaved] = useState<ReadonlySet<number>>(
+    () => new Set(DEMO_FAVORITE_SEED),
+  );
+  const [serverSaved, setServerSaved] = useState<ReadonlySet<number>>(new Set());
+  const favQuery = useQuery({
+    queryKey: ["favorites"],
+    queryFn: () => api.listFavorites({ auth: authOf(session!) }),
+    enabled: !demo && session != null,
+  });
+  useEffect(() => {
+    if (!demo && favQuery.data) {
+      setServerSaved(new Set(favQuery.data.favorites.map((g) => g.id)));
+    }
+  }, [demo, favQuery.data]);
+  useEffect(() => {
+    if (!session) setServerSaved(new Set());
+  }, [session]);
+
+  const savedIds = demo ? demoSaved : serverSaved;
+  const toggle = (gigId: number) => {
+    if (demo) {
+      // Demo data stays in browser memory only.
+      setDemoSaved((prev) => {
+        const next = new Set(prev);
+        if (next.has(gigId)) next.delete(gigId);
+        else next.add(gigId);
+        return next;
+      });
+      return;
+    }
+    if (!session) return;
+    // Optimistic: flip immediately, reconcile with the server's answer.
+    setServerSaved((prev) => {
+      const next = new Set(prev);
+      if (next.has(gigId)) next.delete(gigId);
+      else next.add(gigId);
+      return next;
+    });
+    api
+      .toggleFavorite({ auth: authOf(session), gigId })
+      .then((res) => {
+        setServerSaved((prev) => {
+          const next = new Set(prev);
+          if (res.saved) next.add(gigId);
+          else next.delete(gigId);
+          return next;
+        });
+        void queryClient.invalidateQueries({ queryKey: ["favorites"] });
+      })
+      .catch(() => {
+        // Revert the optimistic flip.
+        setServerSaved((prev) => {
+          const next = new Set(prev);
+          if (next.has(gigId)) next.delete(gigId);
+          else next.add(gigId);
+          return next;
+        });
+      });
+  };
+  const value = useMemo<FavoritesValue>(
+    () => ({
+      savedIds,
+      isSaved: (gigId: number) => savedIds.has(gigId),
+      toggle,
+      canSave: demo || session != null,
+    }),
+    // toggle closes over demo/session; savedIds is the render's set.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [savedIds, demo, session],
+  );
+  return <FavoritesCtx.Provider value={value}>{children}</FavoritesCtx.Provider>;
+}
+
+/**
+ * Heart toggle for one gig: saved state + the login hint for logged-out
+ * users (same needLogin text other logged-in-only actions show).
+ */
+function useFavoriteToggle(gigId: number) {
+  const fav = useFavorites();
+  const [showHint, setShowHint] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (timerRef.current != null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+  const toggle = () => {
+    if (!fav.canSave) {
+      setShowHint(true);
+      if (timerRef.current != null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setShowHint(false), 4000);
+      return;
+    }
+    fav.toggle(gigId);
+  };
+  return { saved: fav.isSaved(gigId), toggle, showHint };
+}
+
+/** Round glass heart button: filled gold when saved, outline otherwise. */
+function FavHeartBtn({
+  saved,
+  onToggle,
+  label,
+  className = "",
+}: {
+  saved: boolean;
+  onToggle: () => void;
+  label: string;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={saved}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle();
+      }}
+      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[rgba(255,255,255,.45)] bg-[rgba(10,4,36,.45)] text-[22px] leading-none shadow-md backdrop-blur-sm ${className}`}
+    >
+      <span aria-hidden="true" className={saved ? "text-[var(--gold)]" : "text-white"}>
+        {saved ? "♥" : "♡"}
+      </span>
+    </button>
+  );
 }
 
 function fmtPi(n: number): string {
@@ -1693,6 +1877,21 @@ const GLASS_CSS = `
   box-shadow:0 12px 30px rgba(8,4,36,.32),inset 0 1px 0 rgba(255,255,255,.35);
   color:#fff;
 }
+/* Overlay panels (notifications): the same frosted glass as .pg-glass
+   but on a DARK base with a slight blur. The old notifications panel
+   used only bg var(--surface) — 12% white, no blur at all — so the hero
+   text and nav behind it bled straight through the notification text.
+   The dark base (90%) + 10px blur keeps the glass feel (border, shadow,
+   top highlight, soft frosted backdrop) while the text reads cleanly. */
+.pg-panel{
+  background:linear-gradient(160deg,rgba(34,16,74,.9),rgba(16,26,61,.9));
+  -webkit-backdrop-filter:blur(10px) saturate(1.3);
+  backdrop-filter:blur(10px) saturate(1.3);
+  border:1px solid rgba(255,255,255,.38);
+  border-radius:20px;
+  box-shadow:0 26px 54px rgba(8,4,36,.55),inset 0 1px 0 rgba(255,255,255,.35);
+  color:#fff;
+}
 /* Repeated gig cards: the same glass look (translucent gradient, border,
    shadow) with NO backdrop-filter at all — the market renders ~18 of these
    at once and every blurred layer re-rasterizes the gradient backdrop on
@@ -2129,10 +2328,10 @@ function NotificationsBell({ demo, session }: { demo: boolean; session: PiSessio
           <button
             type="button"
             aria-label={t.suggClosePanel}
-            className="absolute inset-0 cursor-default bg-black/50"
+            className="absolute inset-0 cursor-default bg-black/70"
             onClick={() => setOpen(false)}
           />
-          <div className="absolute inset-x-3 top-20 mx-auto max-w-md rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-2xl sm:inset-x-auto sm:end-4 sm:mx-0 sm:w-[26rem]">
+          <div className="pg-panel absolute inset-x-3 top-20 mx-auto max-w-md p-4 sm:inset-x-auto sm:end-4 sm:mx-0 sm:w-[26rem]">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-lg font-black">{t.notifTitle}</h2>
               <div className="flex items-center gap-2">
@@ -2675,6 +2874,7 @@ export function App() {
           </div>
         </header>
 
+        <FavoritesProvider session={session} demo={demo}>
         <main className="mx-auto max-w-5xl px-4 pb-10 pl-20 xl:pl-4">
           {demo ? (
             <DemoMode onExit={exitDemo} />
@@ -2704,6 +2904,8 @@ export function App() {
                     setCategory={setCategory}
                     query={query}
                     setQuery={setQuery}
+                    session={session}
+                    loginGateProps={loginGateProps}
                     onOpen={openGig}
                     onPublish={() => setView("sell")}
                     onOpenProfile={openProfile}
@@ -2740,6 +2942,7 @@ export function App() {
             </>
           )}
         </main>
+        </FavoritesProvider>
 
         {!demo && (
         <nav
@@ -2790,11 +2993,154 @@ export function App() {
   );
 }
 
+function GigRow({
+  label,
+  color,
+  count,
+  gigs,
+  onOpen,
+  onOpenProfile,
+  onSeeAll,
+}: {
+  label: string;
+  color: string;
+  count: number;
+  gigs: Gig[];
+  onOpen: (id: number) => void;
+  onOpenProfile: (uid: string) => void;
+  onSeeAll?: () => void;
+}) {
+  const { t, lang } = useI18n();
+  const rtl = lang === "ar";
+  const rowRef = useRef<HTMLDivElement>(null);
+  const scrollBy = (dir: 1 | -1) => {
+    const el = rowRef.current;
+    if (!el) return;
+    // In RTL the row scrolls the other way; flip the sign so "next" always
+    // moves forward in reading order.
+    el.scrollBy({ left: (rtl ? -dir : dir) * 340, behavior: "smooth" });
+  };
+  return (
+    <div className="mt-6 min-w-0">
+      <div className="mb-2 flex items-center gap-2">
+        <span
+          aria-hidden="true"
+          className="inline-block h-3 w-3 shrink-0 rounded-full"
+          style={{ background: color }}
+        />
+        <h3 className="font-display text-lg font-black text-white">{label}</h3>
+        <span className="rounded-full bg-[rgba(255,255,255,.14)] px-2 py-0.5 text-xs font-bold text-white/85">
+          {count}
+        </span>
+        <span className="flex-1" />
+        {onSeeAll && (
+          <button
+            type="button"
+            onClick={onSeeAll}
+            className="shrink-0 text-sm font-bold text-[var(--gold)] underline"
+          >
+            {t.showAll}
+          </button>
+        )}
+        <button
+          type="button"
+          aria-label={t.rowPrev}
+          onClick={() => scrollBy(-1)}
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[rgba(255,255,255,.35)] bg-[rgba(255,255,255,.12)] text-lg font-black text-white"
+        >
+          {rtl ? "›" : "‹"}
+        </button>
+        <button
+          type="button"
+          aria-label={t.rowNext}
+          onClick={() => scrollBy(1)}
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[rgba(255,255,255,.35)] bg-[rgba(255,255,255,.12)] text-lg font-black text-white"
+        >
+          {rtl ? "‹" : "›"}
+        </button>
+      </div>
+      <div ref={rowRef} className="pg-row-scroll">
+        {gigs.map((gig) => (
+          <div
+            key={gig.id}
+            className="w-[78%] min-w-[240px] shrink-0 snap-start sm:w-[320px]"
+          >
+            <GigCard gig={gig} onOpen={onOpen} onOpenProfile={onOpenProfile} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// Market gigs as per-category horizontal swipe rows. Search results stay a
+// flat grid — rows make no sense for a filtered search.
+function GigRows({
+  gigs,
+  category,
+  query,
+  setCategory,
+  onOpen,
+  onOpenProfile,
+}: {
+  gigs: Gig[];
+  category: Category | null;
+  query: string;
+  setCategory: (c: Category | null) => void;
+  onOpen: (id: number) => void;
+  onOpenProfile: (uid: string) => void;
+}) {
+  const { t } = useI18n();
+  if (query.trim()) {
+    return (
+      <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {gigs.map((gig) => (
+          <GigCard key={gig.id} gig={gig} onOpen={onOpen} onOpenProfile={onOpenProfile} />
+        ))}
+      </div>
+    );
+  }
+  if (category) {
+    return (
+      <GigRow
+        label={t.cat[category]}
+        color={CAT_DOT[category]}
+        count={gigs.length}
+        gigs={gigs}
+        onOpen={onOpen}
+        onOpenProfile={onOpenProfile}
+      />
+    );
+  }
+  const rows = CATEGORIES.map((c) => ({
+    key: c.key,
+    gigs: gigs.filter((g) => g.category === c.key),
+  })).filter((r) => r.gigs.length > 0);
+  return (
+    <div className="min-w-0">
+      {rows.map((r) => (
+        <GigRow
+          key={r.key}
+          label={t.cat[r.key]}
+          color={CAT_DOT[r.key]}
+          count={r.gigs.length}
+          gigs={r.gigs}
+          onOpen={onOpen}
+          onOpenProfile={onOpenProfile}
+          onSeeAll={() => setCategory(r.key)}
+        />
+      ))}
+    </div>
+  );
+}
+
 function Market({
   category,
   setCategory,
   query,
   setQuery,
+  session,
+  loginGateProps,
   onOpen,
   onPublish,
   onOpenProfile,
@@ -2804,16 +3150,40 @@ function Market({
   setCategory: (c: Category | null) => void;
   query: string;
   setQuery: (q: string) => void;
+  session: PiSession | null;
+  loginGateProps: LoginGateProps;
   onOpen: (id: number) => void;
   onPublish: () => void;
   onOpenProfile: (uid: string) => void;
   onTryDemo?: () => void;
 }) {
   const { t } = useI18n();
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const gigs = useQuery({
     queryKey: ["gigs", category, query],
     queryFn: () => api.listGigs({ category, query, limit: 50 }),
+    enabled: !favoritesOnly,
   });
+  // Same ["favorites"] key as FavoritesProvider, so this shares its fetch.
+  const favList = useQuery({
+    queryKey: ["favorites"],
+    queryFn: () => api.listFavorites({ auth: authOf(session!) }),
+    enabled: favoritesOnly && session != null,
+  });
+  const favGigs = useMemo(() => {
+    if (!favList.data) return [];
+    const q = query.trim().toLowerCase();
+    return favList.data.favorites
+      .filter((g) => (category ? g.category === category : true))
+      .filter(
+        (g) =>
+          !q ||
+          g.title.toLowerCase().includes(q) ||
+          g.description.toLowerCase().includes(q) ||
+          g.sellerName.toLowerCase().includes(q),
+      );
+  }, [favList.data, category, query]);
+  const favCount = favList.data?.favorites.length ?? 0;
 
   return (
     <section aria-label={t.nav.market}>
@@ -2842,6 +3212,34 @@ function Market({
             </button>
           );
         })}
+      </div>
+
+      <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label={t.favorites}>
+        <button
+          type="button"
+          aria-pressed={!favoritesOnly}
+          onClick={() => setFavoritesOnly(false)}
+          className={`rounded-full px-4 py-2 font-display text-sm font-bold ${
+            !favoritesOnly
+              ? "bg-[var(--gold)] text-[#3b1145]"
+              : "border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
+          }`}
+        >
+          {t.allGigs}
+        </button>
+        <button
+          type="button"
+          aria-pressed={favoritesOnly}
+          onClick={() => setFavoritesOnly(true)}
+          className={`rounded-full px-4 py-2 font-display text-sm font-bold ${
+            favoritesOnly
+              ? "bg-[var(--gold)] text-[#3b1145]"
+              : "border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
+          }`}
+        >
+          ♥ {t.favorites}
+          {favCount > 0 ? ` (${favCount})` : ""}
+        </button>
       </div>
 
       <div className="mt-5 flex gap-2">
@@ -2879,41 +3277,79 @@ function Market({
         </p>
       )}
 
-      {gigs.isPending && <p className="py-10 text-center text-[var(--dim)]">{t.loadingGigs}</p>}
-      {gigs.error && <p className="py-10 text-center text-[var(--danger)]">{t.loadError}</p>}
-      {gigs.data && gigs.data.gigs.length === 0 && (
-        <div className="pg-glass-soft mt-8 rounded-[var(--radius)] border border-dashed border-[var(--border)] bg-[var(--surface)] px-6 py-10 text-center">
-          <p className="font-display text-2xl font-black">{t.emptyGigsTitle}</p>
-          <p className="mx-auto mt-2 max-w-md text-[var(--dim)]">
-            {query || category ? t.emptyGigsSearch : t.emptyGigsFresh}
-          </p>
-          <button
-            type="button"
-            onClick={onPublish}
-            className="mt-5 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-bold text-[#3b1145]"
-          >
-            {t.publishFirst}
-          </button>
-          {onTryDemo && !query && !category && (
-            <div className="mt-6 border-t border-dashed border-[var(--border)] pt-5">
-              <p className="text-sm text-[var(--dim)]">{t.demoBannerText}</p>
+      {favoritesOnly ? (
+        !session ? (
+          <div className="mt-5">
+            <LoginGate actionLabel={t.favorites} {...loginGateProps} />
+          </div>
+        ) : favList.isPending ? (
+          <p className="py-10 text-center text-[var(--dim)]">{t.loadingGigs}</p>
+        ) : favList.error ? (
+          <p className="py-10 text-center text-[var(--danger)]">{t.loadError}</p>
+        ) : favGigs.length === 0 ? (
+          <div className="pg-glass-soft mt-8 rounded-[var(--radius)] border border-dashed border-[var(--border)] bg-[var(--surface)] px-6 py-10 text-center">
+            <p className="font-display text-2xl font-black">{t.emptyFavoritesTitle}</p>
+            <p className="mx-auto mt-2 max-w-md text-[var(--dim)]">{t.emptyFavoritesBody}</p>
+            <button
+              type="button"
+              onClick={() => setFavoritesOnly(false)}
+              className="mt-5 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-bold text-[#3b1145]"
+            >
+              {t.showAll}
+            </button>
+          </div>
+        ) : (
+          <GigRows
+            gigs={favGigs}
+            category={null}
+            query={query}
+            setCategory={setCategory}
+            onOpen={onOpen}
+            onOpenProfile={onOpenProfile}
+          />
+        )
+      ) : (
+        <>
+          {gigs.isPending && <p className="py-10 text-center text-[var(--dim)]">{t.loadingGigs}</p>}
+          {gigs.error && <p className="py-10 text-center text-[var(--danger)]">{t.loadError}</p>}
+          {gigs.data && gigs.data.gigs.length === 0 && (
+            <div className="pg-glass-soft mt-8 rounded-[var(--radius)] border border-dashed border-[var(--border)] bg-[var(--surface)] px-6 py-10 text-center">
+              <p className="font-display text-2xl font-black">{t.emptyGigsTitle}</p>
+              <p className="mx-auto mt-2 max-w-md text-[var(--dim)]">
+                {query || category ? t.emptyGigsSearch : t.emptyGigsFresh}
+              </p>
               <button
                 type="button"
-                onClick={onTryDemo}
-                className="mt-3 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-black text-[#3b1145]"
+                onClick={onPublish}
+                className="mt-5 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-bold text-[#3b1145]"
               >
-                {t.demoTry}
+                {t.publishFirst}
               </button>
+              {onTryDemo && !query && !category && (
+                <div className="mt-6 border-t border-dashed border-[var(--border)] pt-5">
+                  <p className="text-sm text-[var(--dim)]">{t.demoBannerText}</p>
+                  <button
+                    type="button"
+                    onClick={onTryDemo}
+                    className="mt-3 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-black text-[#3b1145]"
+                  >
+                    {t.demoTry}
+                  </button>
+                </div>
+              )}
             </div>
           )}
-        </div>
-      )}
-      {gigs.data && gigs.data.gigs.length > 0 && (
-        <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {gigs.data.gigs.map((gig) => (
-            <GigCard key={gig.id} gig={gig} onOpen={onOpen} onOpenProfile={onOpenProfile} />
-          ))}
-        </div>
+          {gigs.data && gigs.data.gigs.length > 0 && (
+            <GigRows
+              gigs={gigs.data.gigs}
+              category={category}
+              query={query}
+              setCategory={setCategory}
+              onOpen={onOpen}
+              onOpenProfile={onOpenProfile}
+            />
+          )}
+        </>
       )}
     </section>
   );
@@ -4380,9 +4816,10 @@ function GigCard({
   onOpenProfile?: (uid: string) => void;
 }) {
   const { t } = useI18n();
+  const fav = useFavoriteToggle(gig.id);
   return (
     <article
-      className={`pg-glass-card pg-tilt overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] shadow-sm ${
+      className={`pg-glass-card pg-tilt relative overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] shadow-sm ${
         gig.status === "paused" ? "opacity-70" : ""
       }`}
     >
@@ -4396,6 +4833,12 @@ function GigCard({
       ) : (
         <CatTile category={gig.category} className="h-36 w-full" />
       )}
+      <FavHeartBtn
+        saved={fav.saved}
+        onToggle={fav.toggle}
+        label={fav.saved ? t.favRemove : t.favAdd}
+        className="absolute end-3 top-3 z-10"
+      />
       <div className="p-4">
         <div className="flex items-center justify-between gap-2">
           <span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold">
@@ -4407,6 +4850,11 @@ function GigCard({
             </span>
           )}
         </div>
+        {fav.showHint && (
+          <p role="alert" className="mt-2 text-sm font-semibold text-[var(--danger)]">
+            {t.needLogin}
+          </p>
+        )}
         <h2 className="mt-2 font-display text-lg font-bold leading-snug">{gig.title}</h2>
         <p className="mt-1 line-clamp-2 text-sm leading-relaxed text-[var(--dim)]">
           {gig.description}
@@ -4493,6 +4941,7 @@ function GigDetail({
 }) {
   const { t, lang } = useI18n();
   const queryClient = useQueryClient();
+  const fav = useFavoriteToggle(gigId);
   const gigs = useQuery({
     queryKey: ["gigs", null, ""],
     queryFn: () => api.listGigs({ category: null, query: "", limit: 50 }),
@@ -4635,9 +5084,21 @@ function GigDetail({
           <CatTile category={gig.category} className="h-48 w-full sm:h-64" size="lg" />
         )}
         <div className="p-5">
-          <span className="rounded-full bg-[var(--surface-alt)] px-3 py-1 text-xs font-bold">
-            {gigCategoryLabel(gig, t)}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="rounded-full bg-[var(--surface-alt)] px-3 py-1 text-xs font-bold">
+              {gigCategoryLabel(gig, t)}
+            </span>
+            <FavHeartBtn
+              saved={fav.saved}
+              onToggle={fav.toggle}
+              label={fav.saved ? t.favRemove : t.favAdd}
+            />
+          </div>
+          {fav.showHint && (
+            <p role="alert" className="mt-2 text-sm font-semibold text-[var(--danger)]">
+              {t.needLogin}
+            </p>
+          )}
           <h2 className="mt-3 font-display text-2xl font-black leading-snug sm:text-3xl">
             {gig.title}
           </h2>
@@ -9308,8 +9769,11 @@ function DemoMarket({
   onPublish: () => void;
 }) {
   const { t, lang } = useI18n();
+  const fav = useFavorites();
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const q = query.trim().toLowerCase();
   const gigs = DEMO_GIGS.map((g) => demoGigShape(g, lang, reviewsByGig[g.id] ?? []))
+    .filter((g) => (favoritesOnly ? fav.isSaved(g.id) : true))
     .filter((g) => (category ? g.category === category : true))
     .filter(
       (g) =>
@@ -9346,6 +9810,34 @@ function DemoMarket({
             </button>
           );
         })}
+      </div>
+
+      <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label={t.favorites}>
+        <button
+          type="button"
+          aria-pressed={!favoritesOnly}
+          onClick={() => setFavoritesOnly(false)}
+          className={`rounded-full px-4 py-2 font-display text-sm font-bold ${
+            !favoritesOnly
+              ? "bg-[var(--gold)] text-[#3b1145]"
+              : "border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
+          }`}
+        >
+          {t.allGigs}
+        </button>
+        <button
+          type="button"
+          aria-pressed={favoritesOnly}
+          onClick={() => setFavoritesOnly(true)}
+          className={`rounded-full px-4 py-2 font-display text-sm font-bold ${
+            favoritesOnly
+              ? "bg-[var(--gold)] text-[#3b1145]"
+              : "border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
+          }`}
+        >
+          ♥ {t.favorites}
+          {fav.savedIds.size > 0 ? ` (${fav.savedIds.size})` : ""}
+        </button>
       </div>
 
       <div className="mt-5 flex gap-2">
@@ -9385,15 +9877,31 @@ function DemoMarket({
 
       {gigs.length === 0 ? (
         <div className="pg-glass-soft mt-8 rounded-[var(--radius)] border border-dashed border-[var(--border)] bg-[var(--surface)] px-6 py-10 text-center">
-          <p className="font-display text-2xl font-black">{t.emptyGigsTitle}</p>
-          <p className="mx-auto mt-2 max-w-md text-[var(--dim)]">{t.emptyGigsSearch}</p>
+          <p className="font-display text-2xl font-black">
+            {favoritesOnly ? t.emptyFavoritesTitle : t.emptyGigsTitle}
+          </p>
+          <p className="mx-auto mt-2 max-w-md text-[var(--dim)]">
+            {favoritesOnly ? t.emptyFavoritesBody : t.emptyGigsSearch}
+          </p>
+          {favoritesOnly && (
+            <button
+              type="button"
+              onClick={() => setFavoritesOnly(false)}
+              className="mt-5 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-bold text-[#3b1145]"
+            >
+              {t.showAll}
+            </button>
+          )}
         </div>
       ) : (
-        <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {gigs.map((gig) => (
-            <GigCard key={gig.id} gig={gig} onOpen={onOpen} onOpenProfile={onOpenProfile} />
-          ))}
-        </div>
+        <GigRows
+          gigs={gigs}
+          category={category}
+          query={query}
+          setCategory={setCategory}
+          onOpen={onOpen}
+          onOpenProfile={onOpenProfile}
+        />
       )}
     </section>
   );
@@ -9413,6 +9921,7 @@ function DemoGigDetail({
   onOrdered: (order: DemoOrder) => void;
 }) {
   const { t, lang } = useI18n();
+  const fav = useFavoriteToggle(gigId);
   const [brief, setBrief] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [payStep, setPayStep] = useState<number | null>(null);
@@ -9520,6 +10029,11 @@ function DemoGigDetail({
             <span className="rounded-full bg-[var(--gold)] px-3 py-1 text-xs font-black text-[#3b1145]">
               {t.demoNote}
             </span>
+            <FavHeartBtn
+              saved={fav.saved}
+              onToggle={fav.toggle}
+              label={fav.saved ? t.favRemove : t.favAdd}
+            />
           </div>
           <h2 className="mt-3 font-display text-2xl font-black leading-snug sm:text-3xl">
             {shape.title}

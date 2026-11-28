@@ -67,6 +67,28 @@ body {
   animation: step-pop 0.35s ease both;
 }
 
+/* Market gig rows: horizontal swipe rows, one per category. The row scrolls;
+   the page itself must never scroll sideways. */
+.pg-row-scroll {
+  display: flex;
+  gap: 1rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  padding-bottom: 0.5rem;
+  scroll-padding-inline: 0.25rem;
+}
+.pg-row-scroll::-webkit-scrollbar {
+  display: none;
+}
+html,
+body {
+  overflow-x: clip;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .step-pop { animation: none; }
 }
