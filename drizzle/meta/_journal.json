@@ -43,6 +43,41 @@
       "when": 1795330672010,
       "tag": "0006_real_pi_payments_and_payouts",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1795900786823,
+      "tag": "0007_suggestions_chat",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1795900786823,
+      "tag": "0008_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1795901062595,
+      "tag": "0009_add_portfolio_image_url",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1795902436867,
+      "tag": "0010_gig_cover_image",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1795902436867,
+      "tag": "0011_gig_custom_category",
+      "breakpoints": true
     }
   ]
 }

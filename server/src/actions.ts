@@ -1,10 +1,13 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { privileged } from "@space/privileged";
 import * as schema from "./schema";
 
 const COMMISSION_RATE = 0.1;
+
+/** First-3-orders promo (2026-11-28): each freelancer's first 3 completed orders pay 0% commission. */
+const FIRST_FREE_ORDERS = 3;
 
 /* ------------------------------------------------------------------ */
 /* Real Pi payments (Pi Platform API)                                  */
@@ -211,8 +214,273 @@ async function loadOrderParty(
   return { order, isBuyer, isSeller };
 }
 
+/**
+ * App owner / admin (Ahmed, Pi username ahmedd6131). Admin checks compare
+ * the Pi identity's username from requirePiUser — a plain constant, not an
+ * env var, because the admin is a single fixed owner identity, not a
+ * secret; the privileged env config is reserved for secrets (API key,
+ * wallet seed). If the admin ever changes, change this one line.
+ */
+const ADMIN_USERNAME = "ahmedd6131";
+function isAdminUser(user: { username: string }): boolean {
+  return user.username === ADMIN_USERNAME;
+}
+
+/**
+ * Loads a suggestion thread and checks the caller may see it: the admin
+ * sees every thread, a regular user only their own.
+ */
+async function loadSuggestionThread(
+  ctx: Ctx,
+  user: { piUid: string; username: string },
+  threadId: number,
+) {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.suggestionThreads)
+    .where(eq(schema.suggestionThreads.id, threadId))
+    .limit(1);
+  const thread = rows[0];
+  if (!thread) throw new Error("الاقتراح مش موجود");
+  const admin = isAdminUser(user);
+  if (!admin && thread.ownerPiUid !== user.piUid)
+    throw new Error("الاقتراح ده مش بتاعك");
+  return { thread, admin };
+}
+
 /** Completed orders a freelancer needs before the verified badge shows. */
 const VERIFIED_BADGE_MIN_COMPLETED = 3;
+
+/**
+ * Freelancer ranks (2026-11-28, approved by Ahmed): 5 game-style ranks,
+ * computed LIVE from the seller's CURRENT completed-order count and CURRENT
+ * average rating — BOTH conditions are required, and the rank DROPS as soon
+ * as either falls below a rank's thresholds (no retention).
+ *   برونزي Bronze: starting rank, no requirements
+ *   فضي Silver: 3+ completed AND rating >= 4.0
+ *   ذهبي Gold: 7+ AND rating >= 4.5
+ *   بلاتيني Platinum: 15+ AND rating >= 4.7
+ *   ماسي Diamond: 25+ AND rating >= 4.8
+ */
+const RANK_KINDS = ["bronze", "silver", "gold", "platinum", "diamond"] as const;
+type RankKind = (typeof RANK_KINDS)[number];
+
+function rankFor(completedOrders: number, avgRating: number | null): RankKind {
+  if (avgRating == null) return "bronze";
+  if (completedOrders >= 25 && avgRating >= 4.8) return "diamond";
+  if (completedOrders >= 15 && avgRating >= 4.7) return "platinum";
+  if (completedOrders >= 7 && avgRating >= 4.5) return "gold";
+  if (completedOrders >= 3 && avgRating >= 4.0) return "silver";
+  return "bronze";
+}
+
+type OrderRow = typeof schema.orders.$inferSelect;
+type ReviewRow = typeof schema.reviews.$inferSelect;
+type GigRow = typeof schema.gigs.$inferSelect;
+
+type SellerStats = {
+  avgRating: number | null;
+  reviewCount: number;
+  completedOrders: number;
+  verified: boolean;
+  rank: RankKind;
+};
+
+/**
+ * One seller's stats from already-loaded rows: average rating across
+ * their gigs' reviews (and order reviews), completed-order count, the
+ * verified badge (3+ completed) and their live rank. Used by listGigs,
+ * listOffers and getFreelancerProfile so cards and profiles always agree.
+ */
+function sellerStatsFor(
+  piUid: string | null | undefined,
+  orderRows: OrderRow[],
+  reviewRows: ReviewRow[],
+  gigRows: GigRow[],
+): SellerStats {
+  const empty: SellerStats = {
+    avgRating: null,
+    reviewCount: 0,
+    completedOrders: 0,
+    verified: false,
+    rank: "bronze",
+  };
+  if (!piUid) return empty;
+  const myOrders = orderRows.filter((o) => o.sellerPiUid === piUid);
+  const completedOrders = myOrders.filter((o) => o.status === "completed").length;
+  const gigIds = new Set(
+    gigRows.filter((g) => g.sellerPiUid === piUid).map((g) => g.id),
+  );
+  const soldOrderIds = new Set(myOrders.map((o) => o.id));
+  const myReviews = reviewRows.filter(
+    (r) => (r.gigId != null && gigIds.has(r.gigId)) || soldOrderIds.has(r.orderId),
+  );
+  const avgRating = myReviews.length
+    ? Math.round((myReviews.reduce((s, r) => s + r.rating, 0) / myReviews.length) * 10) /
+      10
+    : null;
+  return {
+    avgRating,
+    reviewCount: myReviews.length,
+    completedOrders,
+    verified: completedOrders >= VERIFIED_BADGE_MIN_COMPLETED,
+    rank: rankFor(completedOrders, avgRating),
+  };
+}
+
+const NOTIFICATION_KINDS = [
+  "new_order",
+  "delivery",
+  "order_approved",
+  "new_offer",
+  "suggestion_reply",
+] as const;
+type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+
+type NotifyInput = {
+  userPiUid: string | null | undefined;
+  kind: NotificationKind;
+  title: string;
+  titleEn: string;
+  body: string;
+  bodyEn: string;
+  refType?: "order" | "job_request" | "suggestion_thread" | null;
+  refId?: number | null;
+};
+
+/**
+ * Portfolio link / image-URL safety (2026-11-28, Ahmed: "اللينك يكون امان
+ * مش اى لينك يتقبل"): a portfolio URL must be http(s), carry no embedded
+ * credentials, point at no localhost/private IP, and belong to a trusted
+ * portfolio/file host (or its subdomains). Anything else is rejected.
+ */
+const PORTFOLIO_LINK_HOSTS = [
+  "behance.net",
+  "dribbble.com",
+  "artstation.com",
+  "figma.com",
+  "drive.google.com",
+  "docs.google.com",
+  "dropbox.com",
+  "imgur.com",
+  "pinterest.com",
+  "linkedin.com",
+  "github.com",
+  "gitlab.com",
+  "deviantart.com",
+  "youtube.com",
+  "youtu.be",
+  "vimeo.com",
+] as const;
+
+function isPrivateOrLocalHost(host: string): boolean {
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "0.0.0.0" ||
+    host === "[::1]"
+  )
+    return true;
+  // IPv6 literal.
+  if (host.startsWith("[") && host.endsWith("]")) return true;
+  // IPv4 literal — any bare IP is untrusted here (the allowlist below
+  // rejects it too; this is explicit defense in depth).
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) return true;
+  return false;
+}
+
+function validatePortfolioUrl(
+  raw: string,
+): { ok: true; url: string } | { ok: false; error: string } {
+  const value = raw.trim();
+  if (value === "") return { ok: true, url: "" };
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return { ok: false, error: "الرابط مش صحيح" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, error: "الرابط لازم يبدأ بـ http أو https" };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: "هذا الرابط غير مدعوم" };
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (isPrivateOrLocalHost(host)) {
+    return { ok: false, error: "هذا الرابط غير مدعوم" };
+  }
+  const allowed = PORTFOLIO_LINK_HOSTS.some(
+    (h) => host === h || host.endsWith(`.${h}`),
+  );
+  if (!allowed) {
+    return { ok: false, error: "هذا الرابط غير مدعوم" };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
+/**
+ * Max uploaded image size after client-side compression: ~700KB of image
+ * bytes. Base64 inflates by 4/3, so the data URL is capped a little under
+ * 940k chars. The client compresses (canvas, max 1024px, JPEG 0.8) before
+ * sending, so a normal phone photo lands well under this.
+ */
+const MAX_IMAGE_DATA_URL_CHARS = 940_000;
+
+function validateImageDataUrl(
+  raw: string,
+): { ok: true; dataUrl: string } | { ok: false; error: string } {
+  const value = raw.trim();
+  if (value === "") return { ok: true, dataUrl: "" };
+  // Only real image data URLs from the in-browser compressor: no http(s)
+  // links here (Ahmed rejected the pasted-image-URL approach), and never
+  // a data URL of another kind (HTML/SVG can carry script).
+  if (!/^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) {
+    return { ok: false, error: "الصورة مش صالحة — ارفع صورة من جهازك" };
+  }
+  if (value.length > MAX_IMAGE_DATA_URL_CHARS) {
+    return { ok: false, error: "الصورة كبيرة، جرّب صورة أصغر" };
+  }
+  return { ok: true, dataUrl: value };
+}
+
+/** Validates a gig's custom category name (only used when category is "other"). */
+function validateCustomCategory(
+  category: string,
+  raw: string,
+): { ok: true; custom: string | null } | { ok: false; error: string } {
+  if (category !== "other") return { ok: true, custom: null };
+  const custom = raw.trim();
+  if (!custom) return { ok: false, error: "اكتب اسم القسم المخصص" };
+  if (custom.length > 40) return { ok: false, error: "اسم القسم طويل جدًا" };
+  return { ok: true, custom };
+}
+
+/**
+ * Inserts one in-app notification row. Never throws: a notification must
+ * never break an order, a payout, an offer or a reply — failures are
+ * swallowed and the main action still succeeds.
+ */
+async function notify(ctx: Ctx, input: NotifyInput): Promise<void> {
+  if (!input.userPiUid) return;
+  try {
+    const db = ctx.db<typeof schema>();
+    await db.insert(schema.notifications).values({
+      userPiUid: input.userPiUid,
+      kind: input.kind,
+      title: input.title,
+      titleEn: input.titleEn,
+      body: input.body,
+      bodyEn: input.bodyEn,
+      refType: input.refType ?? null,
+      refId: input.refId ?? null,
+    });
+  } catch {
+    /* notifications are best-effort only */
+  }
+}
 
 function sanitizePaymentError(e: unknown): string {
   const msg = e instanceof Error ? e.message : "unknown error";
@@ -270,6 +538,16 @@ async function fulfillIntent(
     const row = inserted[0];
     if (!row) throw new Error("fulfillIntent: order insert returned no rows");
     orderId = row.id;
+    await notify(ctx, {
+      userPiUid: intent.sellerPiUid,
+      kind: "new_order",
+      title: "طلب جديد على خدمتك",
+      titleEn: "New order on your gig",
+      body: `${intent.buyerName} طلب «${gig.title}» مقابل ${intent.amountPi} π`,
+      bodyEn: `${intent.buyerName} ordered “${gig.title}” for ${intent.amountPi} π`,
+      refType: "order",
+      refId: orderId,
+    });
   } else {
     if (intent.offerId == null) throw new Error("بيانات الدفعة ناقصة");
     const offerRows = await db
@@ -326,6 +604,16 @@ async function fulfillIntent(
     const inserted = (results[0] as { id: number }[])[0];
     if (!inserted) throw new Error("fulfillIntent: order insert returned no rows");
     orderId = inserted.id;
+    await notify(ctx, {
+      userPiUid: intent.sellerPiUid,
+      kind: "new_order",
+      title: "طلب جديد على عرضك",
+      titleEn: "New order on your offer",
+      body: `${intent.buyerName} قبل عرضك على «${req.title}» مقابل ${intent.amountPi} π`,
+      bodyEn: `${intent.buyerName} accepted your offer on “${req.title}” for ${intent.amountPi} π`,
+      refType: "order",
+      refId: orderId,
+    });
   }
 
   await db
@@ -490,9 +778,19 @@ const gigShape = z.object({
   deliveryDays: z.number(),
   status: gigStatusEnum,
   createdAt: z.string(),
+  /** Optional uploaded cover image (base64 data URL); null shows the category CatTile. */
+  coverImage: z.string().nullable(),
+  /** Custom category name when category is "other"; null otherwise. */
+  customCategory: z.string().nullable(),
   avgRating: z.number().nullable(),
   reviewCount: z.number(),
   orderCount: z.number(),
+  /** Seller-wide stats, so cards show the freelancer at a glance. */
+  sellerAvgRating: z.number().nullable(),
+  sellerReviewCount: z.number(),
+  sellerCompletedOrders: z.number(),
+  sellerVerified: z.boolean(),
+  sellerRank: z.enum(RANK_KINDS),
 });
 
 const orderShape = z.object({
@@ -604,6 +902,7 @@ export const Actions = {
         .map((g) => {
           const rs = reviewRows.filter((r) => r.gigId === g.id);
           const os = orderRows.filter((o) => o.gigId === g.id);
+          const seller = sellerStatsFor(g.sellerPiUid, orderRows, reviewRows, gigRows);
           return {
             id: g.id,
             sellerName: g.sellerName,
@@ -615,11 +914,18 @@ export const Actions = {
             deliveryDays: g.deliveryDays,
             status: g.status,
             createdAt: g.createdAt.toISOString(),
+            coverImage: g.coverImage ?? null,
+            customCategory: g.customCategory ?? null,
             avgRating: rs.length
               ? Math.round((rs.reduce((s, r) => s + r.rating, 0) / rs.length) * 10) / 10
               : null,
             reviewCount: rs.length,
             orderCount: os.filter((o) => o.status !== "cancelled").length,
+            sellerAvgRating: seller.avgRating,
+            sellerReviewCount: seller.reviewCount,
+            sellerCompletedOrders: seller.completedOrders,
+            sellerVerified: seller.verified,
+            sellerRank: seller.rank,
           };
         });
       return { gigs };
@@ -628,7 +934,7 @@ export const Actions = {
 
   createGig: defineAction({
     description:
-      "Publishes a new freelance service (gig) priced in Pi, owned by the authenticated Pi user; the seller name is the user's Pi username.",
+      "Publishes a new freelance service (gig) priced in Pi, owned by the authenticated Pi user; the seller name is the user's Pi username. Optional cover image (uploaded, compressed client-side, stored as a data URL). Category 'other' needs a custom category name.",
     request: z.object({
       auth: piAuthShape,
       title: z.string().trim().min(3, "العنوان قصير جدًا").max(90),
@@ -636,10 +942,16 @@ export const Actions = {
       category: categoryEnum,
       pricePi: z.number().positive("السعر لازم يكون أكبر من صفر").max(100000),
       deliveryDays: z.number().int().min(1).max(90),
+      coverImage: z.string().trim().max(1000000).default(""),
+      customCategory: z.string().trim().max(40).default(""),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
       const user = await requirePiUser(ctx, args.auth);
+      const cover = validateImageDataUrl(args.coverImage);
+      if (!cover.ok) throw new Error(cover.error);
+      const custom = validateCustomCategory(args.category, args.customCategory);
+      if (!custom.ok) throw new Error(custom.error);
       const db = ctx.db<typeof schema>();
       const result = await db
         .insert(schema.gigs)
@@ -651,6 +963,8 @@ export const Actions = {
           category: args.category,
           pricePi: roundPi(args.pricePi),
           deliveryDays: args.deliveryDays,
+          coverImage: cover.dataUrl ? cover.dataUrl : null,
+          customCategory: custom.custom,
         })
         .returning({ id: schema.gigs.id });
       const inserted = result[0];
@@ -692,7 +1006,7 @@ export const Actions = {
 
   updateGig: defineAction({
     description:
-      "Edits a freelance service (gig) — title, description, category, Pi price and delivery days; only the Pi user who owns the gig can edit it.",
+      "Edits a freelance service (gig) — title, description, category, Pi price and delivery days; only the Pi user who owns the gig can edit it. Optional cover image: a new upload replaces the old one, removeCoverImage clears it, sending neither keeps it. Category 'other' needs a custom category name.",
     request: z.object({
       auth: piAuthShape,
       id: z.number().int().positive(),
@@ -701,10 +1015,17 @@ export const Actions = {
       category: categoryEnum,
       pricePi: z.number().positive("السعر لازم يكون أكبر من صفر").max(100000),
       deliveryDays: z.number().int().min(1).max(90),
+      coverImage: z.string().trim().max(1000000).default(""),
+      removeCoverImage: z.boolean().default(false),
+      customCategory: z.string().trim().max(40).default(""),
     }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const user = await requirePiUser(ctx, args.auth);
+      const cover = validateImageDataUrl(args.coverImage);
+      if (!cover.ok) throw new Error(cover.error);
+      const custom = validateCustomCategory(args.category, args.customCategory);
+      if (!custom.ok) throw new Error(custom.error);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -724,6 +1045,12 @@ export const Actions = {
           category: args.category,
           pricePi: roundPi(args.pricePi),
           deliveryDays: args.deliveryDays,
+          coverImage: args.removeCoverImage
+            ? null
+            : cover.dataUrl
+              ? cover.dataUrl
+              : gig.coverImage,
+          customCategory: custom.custom,
         })
         .where(eq(schema.gigs.id, args.id));
       ctx.invalidateQueries();
@@ -810,6 +1137,16 @@ export const Actions = {
         .returning({ id: schema.orders.id });
       const inserted = result[0];
       if (!inserted) throw new Error("createOrder: insert returned no rows");
+      await notify(ctx, {
+        userPiUid: gig.sellerPiUid,
+        kind: "new_order",
+        title: "طلب جديد على خدمتك",
+        titleEn: "New order on your gig",
+        body: `${user.username} طلب «${gig.title}» مقابل ${amountPi} π`,
+        bodyEn: `${user.username} ordered “${gig.title}” for ${amountPi} π`,
+        refType: "order",
+        refId: inserted.id,
+      });
       ctx.invalidateQueries();
       return { id: inserted.id, paymentRef, amountPi, commissionPi, sellerNetPi };
     },
@@ -910,6 +1247,16 @@ export const Actions = {
         .update(schema.orders)
         .set({ status: "delivered", deliveryNote: args.deliveryNote, deliveredAt: new Date() })
         .where(eq(schema.orders.id, args.orderId));
+      await notify(ctx, {
+        userPiUid: order.buyerPiUid,
+        kind: "delivery",
+        title: "تم تسليم طلبك",
+        titleEn: "Your order was delivered",
+        body: `${user.username} سلّم «${order.title ?? "طلبك"}» — راجع التسليم واعتمده`,
+        bodyEn: `${user.username} delivered “${order.title ?? "your order"}” — review it and approve`,
+        refType: "order",
+        refId: order.id,
+      });
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -917,7 +1264,7 @@ export const Actions = {
 
   approveOrder: defineAction({
     description:
-      "The Pi buyer who placed the order approves delivery, completing it and releasing the escrowed Pi to the freelancer minus the 10% commission via a server-side app_to_user Pi payout (idempotent; payout status is stored on the order).",
+      "The Pi buyer who placed the order approves delivery, completing it and releasing the escrowed Pi to the freelancer via a server-side app_to_user Pi payout (idempotent; payout status is stored on the order). The usual commission is 10%, except the freelancer's first 3 completed orders, which pay 0% (first-3-orders promo).",
     request: z.object({
       auth: piAuthShape,
       orderId: z.number().int().positive(),
@@ -938,14 +1285,53 @@ export const Actions = {
         throw new Error("الاعتماد بيتم من حساب العميل صاحب الطلب بس");
       if (order.status !== "delivered")
         throw new Error("لازم الفريلانسر يسلّم الشغل الأول قبل الاعتماد");
+      // First-3-orders promo: count the seller's completed orders BEFORE
+      // this approval — this order is still "delivered", so it isn't
+      // counted, and cancelled or never-completed orders don't count
+      // either. Fewer than 3 completed means 0% commission and the
+      // freelancer gets the full escrowed amount; from the 4th on, the
+      // stored 10% values stand.
+      let commissionPi = order.commissionPi;
+      let sellerNetPi = order.sellerNetPi;
+      if (order.sellerPiUid) {
+        const doneRows = await db
+          .select({ id: schema.orders.id })
+          .from(schema.orders)
+          .where(
+            and(
+              eq(schema.orders.sellerPiUid, order.sellerPiUid),
+              eq(schema.orders.status, "completed"),
+            ),
+          );
+        if (doneRows.length < FIRST_FREE_ORDERS) {
+          commissionPi = 0;
+          sellerNetPi = order.amountPi;
+        }
+      }
       await db
         .update(schema.orders)
-        .set({ status: "completed", completedAt: new Date() })
+        .set({
+          status: "completed",
+          completedAt: new Date(),
+          commissionPi,
+          sellerNetPi,
+        })
         .where(eq(schema.orders.id, args.orderId));
-      // Release the escrow: app_to_user payout to the freelancer (net of the
-      // 10% commission). Runs server-side only; failures are recorded on the
-      // order's payout status and can be retried — the approval stands.
+      // Release the escrow: app_to_user payout to the freelancer (net of
+      // the commission — 0% for the first 3 completed orders, 10% after).
+      // Runs server-side only; failures are recorded on the order's payout
+      // status and can be retried — the approval stands.
       await attemptPayout(ctx, args.orderId);
+      await notify(ctx, {
+        userPiUid: order.sellerPiUid,
+        kind: "order_approved",
+        title: "تم اعتماد طلبك",
+        titleEn: "Your order was approved",
+        body: `${user.username} اعتمد «${order.title ?? "طلبك"}» — ${sellerNetPi} π في طريقها لمحفظتك`,
+        bodyEn: `${user.username} approved “${order.title ?? "your order"}” — ${sellerNetPi} π is on its way to your wallet`,
+        refType: "order",
+        refId: order.id,
+      });
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -1145,6 +1531,395 @@ export const Actions = {
     },
   }),
 
+  /* ---------------------------------------------------------------- */
+  /* Suggestions chat (2026-11-28)                                     */
+  /*                                                                     */
+  /* Any signed-in user — freelancer or customer — opens a thread with */
+  /* a suggestion for the app or a problem to solve; the thread lands  */
+  /* in the admin (Ahmed) inbox with an unread count, and both sides   */
+  /* reply in the same thread. No push notifications or email — the    */
+  /* inbox with unread counts is the delivery mechanism.               */
+  /* ---------------------------------------------------------------- */
+
+  sendSuggestion: defineAction({
+    description:
+      "Opens a new suggestions-chat thread with its first message: any signed-in user (freelancer or customer) sends a suggestion for the app or describes a problem; the thread lands in the admin inbox.",
+    request: z.object({
+      auth: piAuthShape,
+      kind: z.enum(["suggestion", "problem"]),
+      role: z.enum(["freelancer", "customer"]),
+      body: z.string().trim().min(1, "اكتب اقتراحك أو المشكلة").max(2000),
+    }),
+    response: z.object({ threadId: z.number() }),
+    async handler(ctx, args) {
+      const user = await requirePiUser(ctx, args.auth);
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      const inserted = await db
+        .insert(schema.suggestionThreads)
+        .values({
+          ownerPiUid: user.piUid,
+          ownerName: user.username,
+          ownerRole: args.role,
+          kind: args.kind,
+          status: "open",
+          unreadAdmin: 1,
+          unreadOwner: 0,
+          lastMessageAt: now,
+          createdAt: now,
+        })
+        .returning({ id: schema.suggestionThreads.id });
+      const thread = inserted[0];
+      if (!thread) throw new Error("sendSuggestion: insert returned no rows");
+      await db.insert(schema.suggestionMessages).values({
+        threadId: thread.id,
+        senderPiUid: user.piUid,
+        senderName: user.username,
+        isAdmin: 0,
+        body: args.body,
+        createdAt: now,
+      });
+      ctx.invalidateQueries();
+      return { threadId: thread.id };
+    },
+  }),
+
+  listSuggestions: defineAction({
+    description:
+      "Lists suggestion threads, newest first: the admin sees every thread with its unread count for the inbox; a regular user sees only their own threads with their own unread counts.",
+    request: z.object({ auth: piAuthShape }),
+    response: z.object({
+      isAdmin: z.boolean(),
+      threads: z.array(
+        z.object({
+          id: z.number(),
+          ownerName: z.string(),
+          ownerRole: z.enum(["freelancer", "customer"]),
+          kind: z.enum(["suggestion", "problem"]),
+          status: z.enum(["open", "answered", "closed"]),
+          unread: z.number(),
+          lastBody: z.string(),
+          lastMessageAt: z.string(),
+          createdAt: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const user = await requirePiUser(ctx, args.auth);
+      const admin = isAdminUser(user);
+      const db = ctx.db<typeof schema>();
+      const rows = admin
+        ? await db
+            .select()
+            .from(schema.suggestionThreads)
+            .orderBy(
+              desc(schema.suggestionThreads.lastMessageAt),
+              desc(schema.suggestionThreads.id),
+            )
+            .limit(200)
+        : await db
+            .select()
+            .from(schema.suggestionThreads)
+            .where(eq(schema.suggestionThreads.ownerPiUid, user.piUid))
+            .orderBy(
+              desc(schema.suggestionThreads.lastMessageAt),
+              desc(schema.suggestionThreads.id),
+            )
+            .limit(200);
+      // Last-message preview per thread (the inbox is small; one lookup each).
+      const threads = await Promise.all(
+        rows.map(async (t) => {
+          const last = await db
+            .select()
+            .from(schema.suggestionMessages)
+            .where(eq(schema.suggestionMessages.threadId, t.id))
+            .orderBy(desc(schema.suggestionMessages.id))
+            .limit(1);
+          return {
+            id: t.id,
+            ownerName: t.ownerName,
+            ownerRole: t.ownerRole,
+            kind: t.kind,
+            status: t.status,
+            unread: admin ? t.unreadAdmin : t.unreadOwner,
+            lastBody: last[0]?.body ?? "",
+            lastMessageAt: t.lastMessageAt.toISOString(),
+            createdAt: t.createdAt.toISOString(),
+          };
+        }),
+      );
+      return { isAdmin: admin, threads };
+    },
+  }),
+
+  getSuggestionThread: defineAction({
+    description:
+      "Returns one suggestion thread with all its messages; the admin can open any thread, a regular user only their own.",
+    request: z.object({
+      auth: piAuthShape,
+      threadId: z.number().int().positive(),
+    }),
+    response: z.object({
+      isAdmin: z.boolean(),
+      thread: z.object({
+        id: z.number(),
+        ownerName: z.string(),
+        ownerRole: z.enum(["freelancer", "customer"]),
+        kind: z.enum(["suggestion", "problem"]),
+        status: z.enum(["open", "answered", "closed"]),
+        unread: z.number(),
+        createdAt: z.string(),
+        lastMessageAt: z.string(),
+      }),
+      messages: z.array(
+        z.object({
+          id: z.number(),
+          senderPiUid: z.string(),
+          senderName: z.string(),
+          isAdmin: z.boolean(),
+          mine: z.boolean(),
+          body: z.string(),
+          createdAt: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const user = await requirePiUser(ctx, args.auth);
+      const { thread, admin } = await loadSuggestionThread(
+        ctx,
+        user,
+        args.threadId,
+      );
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.suggestionMessages)
+        .where(eq(schema.suggestionMessages.threadId, args.threadId))
+        .orderBy(schema.suggestionMessages.id)
+        .limit(200);
+      return {
+        isAdmin: admin,
+        thread: {
+          id: thread.id,
+          ownerName: thread.ownerName,
+          ownerRole: thread.ownerRole,
+          kind: thread.kind,
+          status: thread.status,
+          unread: admin ? thread.unreadAdmin : thread.unreadOwner,
+          createdAt: thread.createdAt.toISOString(),
+          lastMessageAt: thread.lastMessageAt.toISOString(),
+        },
+        messages: rows.map((m) => ({
+          id: m.id,
+          senderPiUid: m.senderPiUid,
+          senderName: m.senderName,
+          isAdmin: m.isAdmin === 1,
+          mine: m.senderPiUid === user.piUid,
+          body: m.body,
+          createdAt: m.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
+  replySuggestion: defineAction({
+    description:
+      "Appends a message to a suggestion thread: the admin replies to any thread, the owner follows up in their own. An admin reply marks the thread 'answered' and notifies the owner (unread); an owner reply reopens an 'answered' thread to 'open' and notifies the admin. Replying to a closed thread reopens it.",
+    request: z.object({
+      auth: piAuthShape,
+      threadId: z.number().int().positive(),
+      body: z.string().trim().min(1, "اكتب رسالتك").max(2000),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const user = await requirePiUser(ctx, args.auth);
+      const { thread, admin } = await loadSuggestionThread(
+        ctx,
+        user,
+        args.threadId,
+      );
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      const inserted = await db
+        .insert(schema.suggestionMessages)
+        .values({
+          threadId: args.threadId,
+          senderPiUid: user.piUid,
+          senderName: user.username,
+          isAdmin: admin ? 1 : 0,
+          body: args.body,
+          createdAt: now,
+        })
+        .returning({ id: schema.suggestionMessages.id });
+      const message = inserted[0];
+      if (!message) throw new Error("replySuggestion: insert returned no rows");
+      await db
+        .update(schema.suggestionThreads)
+        .set({
+          status: admin ? "answered" : "open",
+          unreadAdmin: admin ? thread.unreadAdmin : thread.unreadAdmin + 1,
+          unreadOwner: admin ? thread.unreadOwner + 1 : thread.unreadOwner,
+          lastMessageAt: now,
+        })
+        .where(eq(schema.suggestionThreads.id, args.threadId));
+      if (admin) {
+        await notify(ctx, {
+          userPiUid: thread.ownerPiUid,
+          kind: "suggestion_reply",
+          title: "رد جديد على اقتراحك",
+          titleEn: "New reply to your suggestion",
+          body: "أدمن PiGigz رد على رسالتك",
+          bodyEn: "The PiGigz admin replied to your message",
+          refType: "suggestion_thread",
+          refId: args.threadId,
+        });
+      }
+      ctx.invalidateQueries();
+      return { id: message.id };
+    },
+  }),
+
+  markSuggestionRead: defineAction({
+    description:
+      "Clears the unread count of a suggestion thread for the caller: the admin clears their inbox badge, the owner clears theirs.",
+    request: z.object({
+      auth: piAuthShape,
+      threadId: z.number().int().positive(),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const user = await requirePiUser(ctx, args.auth);
+      const { admin } = await loadSuggestionThread(ctx, user, args.threadId);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.suggestionThreads)
+        .set(admin ? { unreadAdmin: 0 } : { unreadOwner: 0 })
+        .where(eq(schema.suggestionThreads.id, args.threadId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  closeSuggestion: defineAction({
+    description:
+      "Closes a resolved suggestion thread; admin only. A later reply from either side reopens it.",
+    request: z.object({
+      auth: piAuthShape,
+      threadId: z.number().int().positive(),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const user = await requirePiUser(ctx, args.auth);
+      const { admin } = await loadSuggestionThread(ctx, user, args.threadId);
+      if (!admin) throw new Error("قفل الاقتراحات من صلاحيات الأدمن بس");
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.suggestionThreads)
+        .set({ status: "closed" })
+        .where(eq(schema.suggestionThreads.id, args.threadId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  listNotifications: defineAction({
+    description:
+      "Lists the signed-in user's in-app notifications, newest first, with the unread count.",
+    request: z.object({
+      auth: piAuthShape,
+      limit: z.number().int().positive().max(100).default(50),
+    }),
+    response: z.object({
+      notifications: z.array(
+        z.object({
+          id: z.number(),
+          kind: z.enum(NOTIFICATION_KINDS),
+          title: z.string(),
+          titleEn: z.string().nullable(),
+          body: z.string(),
+          bodyEn: z.string().nullable(),
+          refType: z.enum(["order", "job_request", "suggestion_thread"]).nullable(),
+          refId: z.number().nullable(),
+          read: z.boolean(),
+          createdAt: z.string(),
+        }),
+      ),
+      unreadCount: z.number(),
+    }),
+    async handler(ctx, args) {
+      const user = await requirePiUser(ctx, args.auth);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.notifications)
+        .where(eq(schema.notifications.userPiUid, user.piUid))
+        .orderBy(desc(schema.notifications.id))
+        .limit(args.limit);
+      return {
+        notifications: rows.map((n) => ({
+          id: n.id,
+          kind: n.kind,
+          title: n.title,
+          titleEn: n.titleEn,
+          body: n.body,
+          bodyEn: n.bodyEn,
+          refType: n.refType,
+          refId: n.refId,
+          read: n.read === 1,
+          createdAt: n.createdAt.toISOString(),
+        })),
+        unreadCount: rows.filter((n) => n.read === 0).length,
+      };
+    },
+  }),
+
+  markNotificationRead: defineAction({
+    description:
+      "Marks one of the signed-in user's notifications as read; another user's notification is untouched.",
+    request: z.object({
+      auth: piAuthShape,
+      id: z.number().int().positive(),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const user = await requirePiUser(ctx, args.auth);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.notifications)
+        .set({ read: 1 })
+        .where(
+          and(
+            eq(schema.notifications.id, args.id),
+            eq(schema.notifications.userPiUid, user.piUid),
+          ),
+        );
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  markAllNotificationsRead: defineAction({
+    description:
+      "Marks all of the signed-in user's notifications as read.",
+    request: z.object({ auth: piAuthShape }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const user = await requirePiUser(ctx, args.auth);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.notifications)
+        .set({ read: 1 })
+        .where(
+          and(
+            eq(schema.notifications.userPiUid, user.piUid),
+            eq(schema.notifications.read, 0),
+          ),
+        );
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
   getFreelancerProfile: defineAction({
     description:
       "Returns a freelancer's public profile by Pi uid: bio, portfolio gallery, their gigs, rating aggregates, completed order count, recent reviews, and whether they earned the verified badge.",
@@ -1161,6 +1936,8 @@ export const Actions = {
       avgRating: z.number().nullable(),
       reviewCount: z.number(),
       verifiedBadge: z.boolean(),
+      /** Live rank from current completed count + current avg rating. */
+      rank: z.enum(RANK_KINDS),
       gigs: z.array(gigShape),
       portfolio: z.array(
         z.object({
@@ -1168,6 +1945,7 @@ export const Actions = {
           title: z.string(),
           description: z.string(),
           linkUrl: z.string().nullable(),
+          imageUrl: z.string().nullable(),
           category: categoryEnum.nullable(),
           createdAt: z.string(),
         }),
@@ -1208,6 +1986,7 @@ export const Actions = {
         .sort((a, b) => b.id - a.id);
       const myOrders = orderRows.filter((o) => o.sellerPiUid === args.piUid);
       const completed = myOrders.filter((o) => o.status === "completed");
+      const seller = sellerStatsFor(args.piUid, orderRows, reviewRows, gigRows);
       const u = userRows[0];
       return {
         found: !!u || gigRows.length > 0,
@@ -1218,13 +1997,10 @@ export const Actions = {
         joinedAt: u ? u.createdAt.toISOString() : null,
         completedCount: completed.length,
         totalOrderCount: myOrders.filter((o) => o.status !== "cancelled").length,
-        avgRating: myReviews.length
-          ? Math.round(
-              (myReviews.reduce((s, r) => s + r.rating, 0) / myReviews.length) * 10,
-            ) / 10
-          : null,
-        reviewCount: myReviews.length,
-        verifiedBadge: completed.length >= VERIFIED_BADGE_MIN_COMPLETED,
+        avgRating: seller.avgRating,
+        reviewCount: seller.reviewCount,
+        verifiedBadge: seller.verified,
+        rank: seller.rank,
         gigs: gigRows.map((g) => {
           const rs = myReviews.filter((r) => r.gigId === g.id);
           const os = orderRows.filter((o) => o.gigId === g.id);
@@ -1239,11 +2015,18 @@ export const Actions = {
             deliveryDays: g.deliveryDays,
             status: g.status,
             createdAt: g.createdAt.toISOString(),
+            coverImage: g.coverImage ?? null,
+            customCategory: g.customCategory ?? null,
             avgRating: rs.length
               ? Math.round((rs.reduce((s, r) => s + r.rating, 0) / rs.length) * 10) / 10
               : null,
             reviewCount: rs.length,
             orderCount: os.filter((o) => o.status !== "cancelled").length,
+            sellerAvgRating: seller.avgRating,
+            sellerReviewCount: seller.reviewCount,
+            sellerCompletedOrders: seller.completedOrders,
+            sellerVerified: seller.verified,
+            sellerRank: seller.rank,
           };
         }),
         portfolio: portfolioRows.map((p) => ({
@@ -1251,6 +2034,7 @@ export const Actions = {
           title: p.title,
           description: p.description,
           linkUrl: p.linkUrl,
+          imageUrl: p.imageUrl,
           category: p.category ?? null,
           createdAt: p.createdAt.toISOString(),
         })),
@@ -1289,84 +2073,24 @@ export const Actions = {
     },
   }),
 
-  listMapGigs: defineAction({
-    description:
-      "Lists active gigs whose freelancer picked a city on their profile, for the explore map: gig, freelancer, Pi price and city key.",
-    request: z.object({}),
-    response: z.object({
-      places: z.array(
-        z.object({
-          gigId: z.number(),
-          title: z.string(),
-          category: categoryEnum,
-          pricePi: z.number(),
-          deliveryDays: z.number(),
-          sellerName: z.string(),
-          sellerPiUid: z.string(),
-          city: z.enum(schema.CITY_KEYS),
-          avgRating: z.number().nullable(),
-          reviewCount: z.number(),
-        }),
-      ),
-    }),
-    async handler(ctx) {
-      const db = ctx.db<typeof schema>();
-      const [gigRows, userRows, reviewRows] = await Promise.all([
-        db.select().from(schema.gigs).orderBy(desc(schema.gigs.id)),
-        db.select().from(schema.users),
-        db.select().from(schema.reviews),
-      ]);
-      const cityByUid = new Map(
-        userRows.filter((u) => u.city).map((u) => [u.piUid, u.city!]),
-      );
-      return {
-        places: gigRows
-          .filter((g) => g.status === "active" && g.sellerPiUid)
-          .flatMap((g) => {
-            const city = cityByUid.get(g.sellerPiUid!);
-            if (!city) return [];
-            const rs = reviewRows.filter((r) => r.gigId === g.id);
-            return [
-              {
-                gigId: g.id,
-                title: g.title,
-                category: g.category,
-                pricePi: g.pricePi,
-                deliveryDays: g.deliveryDays,
-                sellerName: g.sellerName,
-                sellerPiUid: g.sellerPiUid!,
-                city,
-                avgRating: rs.length
-                  ? Math.round((rs.reduce((s, r) => s + r.rating, 0) / rs.length) * 10) / 10
-                  : null,
-                reviewCount: rs.length,
-              },
-            ];
-          }),
-      };
-    },
-  }),
-
   addPortfolioItem: defineAction({
     description:
-      "Adds a work sample to the signed-in freelancer's portfolio gallery (title, description, optional external link and category).",
+      "Adds a work sample to the signed-in freelancer's portfolio gallery (title, description, optional external link and category, plus an optional image uploaded from the device — compressed client-side and stored as a base64 data URL). The link must pass the trusted-host allowlist; the image must be a real image data URL.",
     request: z.object({
       auth: piAuthShape,
       title: z.string().trim().min(2, "عنوان العمل قصير جدًا").max(90),
       description: z.string().trim().min(5, "اكتب وصفًا مختصرًا للعمل").max(500),
-      linkUrl: z
-        .string()
-        .trim()
-        .max(500)
-        .refine((v) => v === "" || /^https?:\/\//i.test(v), {
-          message: "الرابط لازم يبدأ بـ http أو https",
-        })
-        .default(""),
+      linkUrl: z.string().trim().max(500).default(""),
+      imageDataUrl: z.string().trim().max(1000000).default(""),
       category: categoryEnum.nullable().default(null),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
       const user = await requirePiUser(ctx, args.auth);
+      const link = validatePortfolioUrl(args.linkUrl);
+      if (!link.ok) throw new Error(link.error);
+      const image = validateImageDataUrl(args.imageDataUrl);
+      if (!image.ok) throw new Error(image.error);
       const db = ctx.db<typeof schema>();
       const result = await db
         .insert(schema.portfolioItems)
@@ -1374,7 +2098,8 @@ export const Actions = {
           ownerPiUid: user.piUid,
           title: args.title,
           description: args.description,
-          linkUrl: args.linkUrl ? args.linkUrl : null,
+          linkUrl: link.url ? link.url : null,
+          imageUrl: image.dataUrl ? image.dataUrl : null,
           category: args.category,
         })
         .returning({ id: schema.portfolioItems.id });
@@ -1382,6 +2107,93 @@ export const Actions = {
       if (!inserted) throw new Error("addPortfolioItem: insert returned no rows");
       ctx.invalidateQueries();
       return { id: inserted.id };
+    },
+  }),
+
+  updatePortfolioItem: defineAction({
+    description:
+      "Edits one of the signed-in freelancer's own portfolio items (title, description, link, category, and uploaded image). Owner only; the link must pass the trusted-host allowlist. A new image upload replaces the old one, removeImage clears it, sending neither keeps it.",
+    request: z.object({
+      auth: piAuthShape,
+      id: z.number().int().positive(),
+      title: z.string().trim().min(2, "عنوان العمل قصير جدًا").max(90),
+      description: z.string().trim().min(5, "اكتب وصفًا مختصرًا للعمل").max(500),
+      linkUrl: z.string().trim().max(500).default(""),
+      imageDataUrl: z.string().trim().max(1000000).default(""),
+      removeImage: z.boolean().default(false),
+      category: categoryEnum.nullable().default(null),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const user = await requirePiUser(ctx, args.auth);
+      const link = validatePortfolioUrl(args.linkUrl);
+      if (!link.ok) throw new Error(link.error);
+      const image = validateImageDataUrl(args.imageDataUrl);
+      if (!image.ok) throw new Error(image.error);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.portfolioItems)
+        .where(eq(schema.portfolioItems.id, args.id))
+        .limit(1);
+      const item = rows[0];
+      if (!item) throw new Error("العمل ده مش موجود");
+      if (item.ownerPiUid !== user.piUid)
+        throw new Error("العمل ده مش بتاعك");
+      await db
+        .update(schema.portfolioItems)
+        .set({
+          title: args.title,
+          description: args.description,
+          linkUrl: link.url ? link.url : null,
+          imageUrl: args.removeImage
+            ? null
+            : image.dataUrl
+              ? image.dataUrl
+              : item.imageUrl,
+          category: args.category,
+        })
+        .where(eq(schema.portfolioItems.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  listPortfolioItems: defineAction({
+    description:
+      "Lists one freelancer's public portfolio samples by Pi uid, newest first.",
+    request: z.object({ piUid: z.string().trim().min(1).max(128) }),
+    response: z.object({
+      items: z.array(
+        z.object({
+          id: z.number(),
+          title: z.string(),
+          description: z.string(),
+          linkUrl: z.string().nullable(),
+          imageUrl: z.string().nullable(),
+          category: categoryEnum.nullable(),
+          createdAt: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.portfolioItems)
+        .where(eq(schema.portfolioItems.ownerPiUid, args.piUid))
+        .orderBy(desc(schema.portfolioItems.id));
+      return {
+        items: rows.map((p) => ({
+          id: p.id,
+          title: p.title,
+          description: p.description,
+          linkUrl: p.linkUrl,
+          imageUrl: p.imageUrl,
+          category: p.category ?? null,
+          createdAt: p.createdAt.toISOString(),
+        })),
+      };
     },
   }),
 
@@ -1525,7 +2337,7 @@ export const Actions = {
   }),
 
   listOffers: defineAction({
-    description: "Lists the offers submitted on one job request, newest first.",
+    description: "Lists the offers submitted on one job request, newest first, with each seller's stats and rank.",
     request: z.object({ jobRequestId: z.number().int().positive() }),
     response: z.object({
       offers: z.array(
@@ -1539,29 +2351,48 @@ export const Actions = {
           message: z.string(),
           status: z.enum(["pending", "accepted", "rejected"]),
           createdAt: z.string(),
+          /** Seller-wide stats, so offer cards show the freelancer at a glance. */
+          sellerAvgRating: z.number().nullable(),
+          sellerReviewCount: z.number(),
+          sellerCompletedOrders: z.number(),
+          sellerVerified: z.boolean(),
+          sellerRank: z.enum(RANK_KINDS),
         }),
       ),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const rows = await db
-        .select()
-        .from(schema.offers)
-        .where(eq(schema.offers.jobRequestId, args.jobRequestId))
-        .orderBy(desc(schema.offers.id))
-        .limit(100);
+      const [rows, orderRows, reviewRows, gigRows] = await Promise.all([
+        db
+          .select()
+          .from(schema.offers)
+          .where(eq(schema.offers.jobRequestId, args.jobRequestId))
+          .orderBy(desc(schema.offers.id))
+          .limit(100),
+        db.select().from(schema.orders),
+        db.select().from(schema.reviews),
+        db.select().from(schema.gigs),
+      ]);
       return {
-        offers: rows.map((o) => ({
-          id: o.id,
-          jobRequestId: o.jobRequestId,
-          sellerName: o.sellerName,
-          sellerPiUid: o.sellerPiUid,
-          pricePi: o.pricePi,
-          deliveryDays: o.deliveryDays,
-          message: o.message,
-          status: o.status,
-          createdAt: o.createdAt.toISOString(),
-        })),
+        offers: rows.map((o) => {
+          const seller = sellerStatsFor(o.sellerPiUid, orderRows, reviewRows, gigRows);
+          return {
+            id: o.id,
+            jobRequestId: o.jobRequestId,
+            sellerName: o.sellerName,
+            sellerPiUid: o.sellerPiUid,
+            pricePi: o.pricePi,
+            deliveryDays: o.deliveryDays,
+            message: o.message,
+            status: o.status,
+            createdAt: o.createdAt.toISOString(),
+            sellerAvgRating: seller.avgRating,
+            sellerReviewCount: seller.reviewCount,
+            sellerCompletedOrders: seller.completedOrders,
+            sellerVerified: seller.verified,
+            sellerRank: seller.rank,
+          };
+        }),
       };
     },
   }),
@@ -1604,6 +2435,16 @@ export const Actions = {
         .returning({ id: schema.offers.id });
       const inserted = result[0];
       if (!inserted) throw new Error("createOffer: insert returned no rows");
+      await notify(ctx, {
+        userPiUid: req.buyerPiUid,
+        kind: "new_offer",
+        title: "عرض جديد على طلب شغلك",
+        titleEn: "New offer on your job request",
+        body: `${user.username} قدّم عرض بـ ${roundPi(args.pricePi)} π على «${req.title}»`,
+        bodyEn: `${user.username} offered ${roundPi(args.pricePi)} π on “${req.title}”`,
+        refType: "job_request",
+        refId: req.id,
+      });
       ctx.invalidateQueries();
       return { id: inserted.id };
     },
@@ -1689,6 +2530,16 @@ export const Actions = {
       const results = await db.batch([first, ...rest]);
       const inserted = (results[0] as { id: number }[])[0];
       if (!inserted) throw new Error("acceptOffer: order insert returned no rows");
+      await notify(ctx, {
+        userPiUid: offer.sellerPiUid,
+        kind: "new_order",
+        title: "طلب جديد على عرضك",
+        titleEn: "New order on your offer",
+        body: `${user.username} قبل عرضك على «${req.title}» مقابل ${amountPi} π`,
+        bodyEn: `${user.username} accepted your offer on “${req.title}” for ${amountPi} π`,
+        refType: "order",
+        refId: inserted.id,
+      });
       ctx.invalidateQueries();
       return {
         orderId: inserted.id,

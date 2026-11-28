@@ -7,6 +7,7 @@ export const CATEGORIES = [
   "translation",
   "writing",
   "marketing",
+  "other",
 ] as const;
 
 /**
@@ -96,6 +97,10 @@ export const gigs = sqliteTable("gigs", {
   category: text("category", { enum: CATEGORIES }).notNull(),
   pricePi: real("price_pi").notNull(),
   deliveryDays: integer("delivery_days").notNull(),
+  /** Optional cover image the freelancer uploads when publishing/editing the gig, stored as a base64 data URL (no external storage). */
+  coverImage: text("cover_image"),
+  /** Custom category name the freelancer types when category is "other" (e.g. "تعليق صوتي"); null for the 6 fixed categories. */
+  customCategory: text("custom_category"),
   status: text("status", { enum: ["active", "paused", "deleted"] })
     .notNull()
     .default("active"),
@@ -249,6 +254,8 @@ export const portfolioItems = sqliteTable("portfolio_items", {
   title: text("title").notNull(),
   description: text("description").notNull(),
   linkUrl: text("link_url"),
+  /** Uploaded image for the sample, stored as a base64 data URL (real upload from the freelancer's device, compressed client-side; no external storage, no pasted image URL). */
+  imageUrl: text("image_url"),
   category: text("category", { enum: CATEGORIES }),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
@@ -266,6 +273,85 @@ export const reviews = sqliteTable("reviews", {
   buyerPiUid: text("buyer_pi_uid"),
   rating: integer("rating").notNull(),
   comment: text("comment").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+/**
+ * Suggestions chat (2026-11-28): any signed-in user — freelancer or
+ * customer — can send the app owner a suggestion for the app or describe
+ * a problem, and the owner (admin) replies in the same thread.
+ * One thread = one topic: each send opens a NEW thread with its first
+ * message (instead of appending to a single per-user thread), so kind,
+ * status and closing stay meaningful per topic and the admin inbox lists
+ * topics, newest first.
+ */
+export const suggestionThreads = sqliteTable("suggestion_threads", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ownerPiUid: text("owner_pi_uid").notNull(),
+  ownerName: text("owner_name").notNull(),
+  /** Role the sender picked when opening the thread — informational only. */
+  ownerRole: text("owner_role", { enum: ["freelancer", "customer"] }).notNull(),
+  kind: text("kind", { enum: ["suggestion", "problem"] }).notNull(),
+  status: text("status", { enum: ["open", "answered", "closed"] })
+    .notNull()
+    .default("open"),
+  /** Unread-message counters, kept on the thread so the inbox badge is a plain read. */
+  unreadAdmin: integer("unread_admin").notNull().default(0),
+  unreadOwner: integer("unread_owner").notNull().default(0),
+  /** Updated on every new message; the inbox orders by this, newest first. */
+  lastMessageAt: integer("last_message_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const suggestionMessages = sqliteTable("suggestion_messages", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  threadId: integer("thread_id")
+    .notNull()
+    .references(() => suggestionThreads.id),
+  senderPiUid: text("sender_pi_uid").notNull(),
+  senderName: text("sender_name").notNull(),
+  /** 1 when the message is from the admin (Ahmed), 0 for the thread owner. */
+  isAdmin: integer("is_admin").notNull().default(0),
+  body: text("body").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+/**
+ * In-app notifications (2026-11-28): one row per event for one user —
+ * new order on your gig, delivery submitted on your order, order
+ * approved/completed, new offer on your job request, admin reply to your
+ * suggestion. In-app only (no push). title/body are stored in both
+ * languages so the client renders the user's language.
+ */
+export const notifications = sqliteTable("notifications", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  userPiUid: text("user_pi_uid").notNull(),
+  kind: text("kind", {
+    enum: [
+      "new_order",
+      "delivery",
+      "order_approved",
+      "new_offer",
+      "suggestion_reply",
+    ],
+  }).notNull(),
+  title: text("title").notNull(),
+  titleEn: text("title_en"),
+  body: text("body").notNull(),
+  bodyEn: text("body_en"),
+  refType: text("ref_type", {
+    enum: ["order", "job_request", "suggestion_thread"],
+  }),
+  refId: integer("ref_id"),
+  read: integer("read").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
