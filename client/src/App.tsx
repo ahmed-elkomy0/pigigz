@@ -305,7 +305,7 @@ const ar = {
   testnetBadge: "وضع التجربة · Testnet",
   heroTitleA: "شغلك بالـ ",
   heroSubtitle:
-    "سوق خدمات للبايونيرز في مصر والوطن العربي: اطلب تصميم، برمجة، مونتاج، ترجمة… وادفع بـ Pi. فلوسك محفوظة في ضمان PiGigz لحد ما تستلم شغلك وتوافق عليه.",
+    "سوق خدمات عالمي للبايونيرز: اطلب تصميم، برمجة، مونتاج، ترجمة… وادفع بـ Pi. فلوسك محفوظة في ضمان PiGigz لحد ما تستلم شغلك وتوافق عليه.",
   statGigs: (n: number) => `${n} خدمة منشورة`,
   statCompleted: (n: number) => `${n} طلب اكتمل`,
   statVolume: (v: string) => `حجم التعاملات ${v}`,
@@ -761,7 +761,7 @@ const en: Dict = {
   testnetBadge: "Testnet · Sandbox mode",
   heroTitleA: "Your work, paid in ",
   heroSubtitle:
-    "A services marketplace for Pioneers in Egypt and the Arab world: order design, programming, video editing, translation… and pay with Pi. Your money stays in PiGigz escrow until you receive the work and approve it.",
+    "A global services marketplace for Pioneers: order design, programming, video editing, translation… and pay with Pi. Your money stays in PiGigz escrow until you receive the work and approve it.",
   statGigs: (n) => `${n} gigs published`,
   statCompleted: (n) => `${n} orders completed`,
   statVolume: (v) => `Volume ${v}`,
