@@ -2772,7 +2772,7 @@ export function App() {
       >
         <style>{GLASS_CSS}</style>
         <header className="pg-header pg-hero bg-[var(--accent)] text-[#f7efe4]">
-          <div className="mx-auto max-w-5xl px-4 pl-20 pt-safe xl:pl-4">
+          <div className="mx-auto max-w-5xl px-4 pl-4 pt-safe sm:pl-20 xl:pl-4">
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 pt-4">
               <div className="flex min-w-0 items-center gap-3">
                 <MorphLogo
@@ -3026,7 +3026,7 @@ export function App() {
         </header>
 
         <FavoritesProvider session={session} demo={demo}>
-        <main className="mx-auto max-w-5xl px-4 pb-28 pl-20 xl:pl-4">
+        <main className="mx-auto max-w-5xl px-4 pb-28 pl-4 sm:pl-20 xl:pl-4">
           {demo ? (
             <DemoMode onExit={exitDemo} />
           ) : profileUid != null ? (
