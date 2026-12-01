@@ -2094,12 +2094,32 @@ function useTouchMotion() {
       const el = (e.target as HTMLElement | null)?.closest?.(".pg-tilt") as
         | HTMLElement
         | null;
-      if (el) el.classList.add("pg-pressed");
+      if (!el) return;
+      el.classList.add("pg-pressed");
+      // Hero card (2026-12-01): a tap tilts the card TOWARD the tap point —
+      // tap right → tilts right, tap top → tilts top — then springs flat on
+      // release. The hero opens nothing; the tilt is the feedback itself.
+      if (el.classList.contains("pg-hero-tilt")) {
+        const r = el.getBoundingClientRect();
+        const px = (e.clientX - r.left) / Math.max(1, r.width) - 0.5;
+        const py = (e.clientY - r.top) / Math.max(1, r.height) - 0.5;
+        el.style.transitionDuration = "120ms";
+        el.style.transitionTimingFunction = "ease-out";
+        el.style.transform = `perspective(900px) rotateX(${(-py * 12).toFixed(2)}deg) rotateY(${(px * 14).toFixed(2)}deg) scale(0.97)`;
+      }
     };
     const clearPressed = () => {
       document
         .querySelectorAll(".pg-tilt.pg-pressed")
         .forEach((el) => el.classList.remove("pg-pressed"));
+      // Spring the hero card back to flat on release.
+      document.querySelectorAll(".pg-hero-tilt").forEach((node) => {
+        const el = node as HTMLElement;
+        if (!el.style.transform) return;
+        el.style.transitionDuration = "400ms";
+        el.style.transitionTimingFunction = "cubic-bezier(.34,1.56,.64,1)";
+        el.style.transform = "";
+      });
     };
     document.addEventListener("pointerdown", onDown, { passive: true });
     document.addEventListener("pointerup", clearPressed, { passive: true });
@@ -2886,7 +2906,7 @@ export function App() {
                   <div className="pg-float">
                     <MorphLogo
                       morph={logoMorph}
-                      boxClassName="pg-tilt mx-auto w-full max-w-[240px] rounded-[var(--radius)] shadow-lg ring-2 ring-[var(--gold)]/60 sm:max-w-none"
+                      boxClassName="pg-tilt pg-hero-tilt mx-auto w-full max-w-[240px] rounded-[var(--radius)] shadow-lg ring-2 ring-[var(--gold)]/60 sm:max-w-none"
                       alt={t.logoAltHero}
                       glyphLabel={(c) => t.catImgAlt(t.cat[c])}
                     />
