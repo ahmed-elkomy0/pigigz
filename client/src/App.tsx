@@ -2001,6 +2001,17 @@ const GLASS_CSS = `
 @media (prefers-reduced-motion: reduce){
   .pg-float,.pg-float-slow{animation:none;}
 }
+/* Hero on phones (2026-12-01): the tilted 3D world + float let the hero
+   card's top edge rise above its own grid cell and cover the "Volume"
+   stat pill, and the card took most of the screen. Below sm the hero is
+   flat and still, so it stays inside its cell and nothing overlaps the
+   stats; the 3D tilt/float stay on larger screens. */
+@media (max-width: 639px){
+  .pg-world{transform:none;}
+  .pg-card-main{transform:none;}
+  .pg-card-second{transform:none;}
+  .pg-float{animation:none;}
+}
 /* Morphing logo: overlapping cross-fade — the outgoing shape fades out
    while the incoming one fades in at the same time (~450ms), so the logo
    area is never empty. */
@@ -2700,7 +2711,7 @@ export function App() {
       >
         <style>{GLASS_CSS}</style>
         <header className="pg-header pg-hero bg-[var(--accent)] text-[#f7efe4]">
-          <div className="mx-auto max-w-5xl px-4 pt-safe">
+          <div className="mx-auto max-w-5xl px-4 pl-20 pt-safe xl:pl-4">
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 pt-4">
               <div className="flex min-w-0 items-center gap-3">
                 <MorphLogo
@@ -2875,7 +2886,7 @@ export function App() {
                   <div className="pg-float">
                     <MorphLogo
                       morph={logoMorph}
-                      boxClassName="pg-tilt mx-auto w-full max-w-sm rounded-[var(--radius)] shadow-lg ring-2 ring-[var(--gold)]/60 sm:max-w-none"
+                      boxClassName="pg-tilt mx-auto w-full max-w-[240px] rounded-[var(--radius)] shadow-lg ring-2 ring-[var(--gold)]/60 sm:max-w-none"
                       alt={t.logoAltHero}
                       glyphLabel={(c) => t.catImgAlt(t.cat[c])}
                     />
@@ -4841,7 +4852,8 @@ function GigCard({
   const fav = useFavoriteToggle(gig.id);
   return (
     <article
-      className={`pg-glass-card pg-tilt relative overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] shadow-sm ${
+      onClick={() => onOpen(gig.id)}
+      className={`pg-glass-card pg-tilt relative cursor-pointer overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] shadow-sm ${
         gig.status === "paused" ? "opacity-70" : ""
       }`}
     >
@@ -4885,7 +4897,10 @@ function GigCard({
           {gig.sellerPiUid && onOpenProfile ? (
             <button
               type="button"
-              onClick={() => onOpenProfile(gig.sellerPiUid!)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenProfile(gig.sellerPiUid!);
+              }}
               className="font-semibold text-[var(--gold)] underline decoration-dotted"
             >
               @{gig.sellerName}
