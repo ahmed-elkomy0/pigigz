@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -35,6 +36,9 @@ const CATEGORIES: { key: Category }[] = [
   { key: "marketing" },
   { key: "other" },
 ];
+
+// Hero carousel (2026-12-01): the hero cycles through the 7 categories.
+const HERO_CATS: Category[] = CATEGORIES.map((c) => c.key);
 
 const CAT_DOT: Record<Category, string> = {
   design: "#ff4d6d",
@@ -2012,6 +2016,18 @@ const GLASS_CSS = `
   .pg-card-second{transform:none;}
   .pg-float{animation:none;}
 }
+/* Hero carousel (2026-12-01): the hero is a 3-card carousel — the
+   previous card peeks in from the left, the next from the right, the
+   current card sits centered. Navigating slides the row in from the
+   direction of travel; the empty glass panel behind the old single
+   card is gone. */
+@keyframes pg-carousel-in-left{from{transform:translateX(-48px);opacity:.5;}to{transform:translateX(0);opacity:1;}}
+@keyframes pg-carousel-in-right{from{transform:translateX(48px);opacity:.5;}to{transform:translateX(0);opacity:1;}}
+.pg-carousel-in-left{animation:pg-carousel-in-left .38s ease-out both;}
+.pg-carousel-in-right{animation:pg-carousel-in-right .38s ease-out both;}
+@media (prefers-reduced-motion: reduce){
+  .pg-carousel-in-left,.pg-carousel-in-right{animation:none;}
+}
 /* Morphing logo: overlapping cross-fade — the outgoing shape fades out
    while the incoming one fades in at the same time (~450ms), so the logo
    area is never empty. */
@@ -2540,6 +2556,31 @@ export function App() {
   }, [demo, marketGigs.data]);
   const logoMorph = useLogoMorphCycle(logoCategories);
 
+  // Hero carousel (2026-12-01): index into HERO_CATS; the hero shows
+  // prev/current/next cards. Auto-advances every 3s (same cadence as
+  // the logo morph); a swipe or a side-card tap moves it and restarts
+  // the timer. Reduced motion opts out of the auto-advance.
+  const [heroIdx, setHeroIdx] = useState(0);
+  const [heroDir, setHeroDir] = useState<1 | -1>(1);
+  const [heroMoved, setHeroMoved] = useState(false);
+  const heroTimer = useRef(0);
+  const goHero = useCallback((delta: 1 | -1) => {
+    setHeroDir(delta);
+    setHeroMoved(true);
+    setHeroIdx((i) => (i + delta + HERO_CATS.length) % HERO_CATS.length);
+  }, []);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    window.clearTimeout(heroTimer.current);
+    heroTimer.current = window.setTimeout(() => goHero(1), 3000);
+    return () => window.clearTimeout(heroTimer.current);
+  }, [heroIdx, goHero]);
+  const heroTouchX = useRef<number | null>(null);
+  const heroPrev = HERO_CATS[(heroIdx + HERO_CATS.length - 1) % HERO_CATS.length];
+  const heroCur = HERO_CATS[heroIdx];
+  const heroNext = HERO_CATS[(heroIdx + 1) % HERO_CATS.length];
+
   function setLang(l: Lang) {
     setLangState(l);
     try {
@@ -2897,19 +2938,86 @@ export function App() {
                   </div>
                 )}
               </div>
-              <div className="pg-world relative">
+              {/* min-w-0: the carousel row (3 cards + overlaps) is wider
+                  than its grid cell; without it the grid item's
+                  min-width:auto inflates the column past the viewport
+                  and the side cards stop peeking — the whole hero
+                  overflows instead of clipping inside the wrapper. */}
+              <div className="pg-world relative min-w-0">
+                {/* Hero carousel (2026-12-01): the previous card peeks in
+                    from the left, the next card from the right — no empty
+                    gaps. Swipe or tap a side card to move; the center card
+                    keeps its tap-tilt and opens nothing. */}
                 <div
-                  aria-hidden="true"
-                  className="pg-card-second pg-hero-glass absolute inset-0 rounded-[var(--radius)]"
-                />
-                <div className="pg-card-main relative">
-                  <div className="pg-float">
-                    <MorphLogo
-                      morph={logoMorph}
-                      boxClassName="pg-tilt pg-hero-tilt mx-auto w-full max-w-[240px] rounded-[var(--radius)] shadow-lg ring-2 ring-[var(--gold)]/60 sm:max-w-none"
-                      alt={t.logoAltHero}
-                      glyphLabel={(c) => t.catImgAlt(t.cat[c])}
-                    />
+                  data-hero-carousel
+                  className="relative touch-pan-y overflow-hidden"
+                  onTouchStart={(e) => {
+                    heroTouchX.current = e.touches[0].clientX;
+                  }}
+                  onTouchEnd={(e) => {
+                    if (heroTouchX.current == null) return;
+                    const dx = e.changedTouches[0].clientX - heroTouchX.current;
+                    heroTouchX.current = null;
+                    if (Math.abs(dx) > 40) goHero(dx < 0 ? 1 : -1);
+                  }}
+                >
+                  <div
+                    key={heroIdx}
+                    className={`flex items-center justify-center gap-2 ${
+                      heroMoved
+                        ? heroDir > 0
+                          ? "pg-carousel-in-right"
+                          : "pg-carousel-in-left"
+                        : ""
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      data-hero-pos="prev"
+                      onClick={() => goHero(-1)}
+                      aria-label={t.cat[heroPrev]}
+                      className="-mx-8 shrink-0 scale-[0.8] opacity-55 transition hover:opacity-80 focus-visible:outline-2 focus-visible:outline-[var(--gold)] active:scale-[0.76]"
+                    >
+                      <MorphLogo
+                        morph={{ current: heroPrev, prev: null }}
+                        boxClassName="w-[190px] rounded-[var(--radius)] shadow-lg ring-2 ring-[var(--gold)]/40 sm:w-[220px]"
+                        alt={t.logoAltHero}
+                        glyphLabel={(c) => t.catImgAlt(t.cat[c])}
+                      />
+                    </button>
+                    {/* Caption overlays the bottom of the center card
+                        (like the label bar on the category tiles below)
+                        instead of sitting under it, so the hero stays
+                        one card tall and its bottom never slides under
+                        the fixed footer. */}
+                    <div data-hero-pos="center" className="relative shrink-0">
+                      <MorphLogo
+                        morph={{ current: heroCur, prev: null }}
+                        boxClassName="pg-tilt pg-hero-tilt w-[190px] rounded-[var(--radius)] shadow-lg ring-2 ring-[var(--gold)]/60 sm:w-[220px]"
+                        alt={t.logoAltHero}
+                        glyphLabel={(c) => t.catImgAlt(t.cat[c])}
+                      />
+                      <p
+                        className="pointer-events-none absolute inset-x-0 bottom-0 pb-2 pt-6 text-center font-display text-sm font-black text-[var(--gold)]"
+                        style={{ background: "linear-gradient(to top, rgba(0,0,0,.55), rgba(0,0,0,.25) 55%, transparent)" }}
+                      >
+                        {t.cat[heroCur]}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-hero-pos="next"
+                      onClick={() => goHero(1)}
+                      aria-label={t.cat[heroNext]}
+                      className="-mx-8 shrink-0 scale-[0.8] opacity-55 transition hover:opacity-80 focus-visible:outline-2 focus-visible:outline-[var(--gold)] active:scale-[0.76]"
+                    >
+                      <MorphLogo
+                        morph={{ current: heroNext, prev: null }}
+                        boxClassName="w-[190px] rounded-[var(--radius)] shadow-lg ring-2 ring-[var(--gold)]/40 sm:w-[220px]"
+                        alt={t.logoAltHero}
+                        glyphLabel={(c) => t.catImgAlt(t.cat[c])}
+                      />
+                    </button>
                   </div>
                 </div>
               </div>
