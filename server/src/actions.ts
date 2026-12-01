@@ -171,7 +171,11 @@ async function requirePiUser(
       .set({
         username: auth.username,
         verified: verified ? 1 : existing[0].verified,
-        walletAddress: walletAddress ?? existing[0].walletAddress,
+        // Single wallet (2026-12-01): login never touches the stored payout
+        // wallet — it is only set/replaced/cleared by the user's own
+        // save/remove actions, so an edit or a removal can never be
+        // silently undone by the Pi-auth address. A brand-new user still
+        // gets the Pi-auth address on first insert (see below).
         lastLoginAt: now,
       })
       .where(eq(schema.users.id, existing[0].id));
@@ -2713,7 +2717,7 @@ export const Actions = {
 
   setWalletAddress: defineAction({
     description:
-      "Saves the signed-in user's own Pi wallet address for app_to_user payouts, for when Pi did not return it via the wallet_address scope.",
+      "Saves the signed-in user's own Pi wallet address for app_to_user payouts, for when Pi did not return it via the wallet_address scope. One wallet per account: saving replaces the stored address (edit) — it never adds a second one.",
     request: z.object({
       auth: piAuthShape,
       walletAddress: z
@@ -2728,6 +2732,23 @@ export const Actions = {
       await db
         .update(schema.users)
         .set({ walletAddress: args.walletAddress })
+        .where(eq(schema.users.id, user.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  removeWalletAddress: defineAction({
+    description:
+      "Clears the signed-in user's saved payout wallet address. The user can save a (single) wallet again afterwards.",
+    request: z.object({ auth: piAuthShape }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const user = await requirePiUser(ctx, args.auth);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.users)
+        .set({ walletAddress: null })
         .where(eq(schema.users.id, user.id));
       ctx.invalidateQueries();
       return { ok: true };

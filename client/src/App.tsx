@@ -681,6 +681,12 @@ const ar = {
   payoutWalletPlaceholder: "G… (56 حرف)",
   payoutWalletSave: "احفظ العنوان",
   payoutWalletSaved: "اتحفظ عنوان محفظتك ✓",
+  payoutWalletEdit: "تعديل",
+  payoutWalletRemove: "إزالة",
+  payoutWalletRemoved: "اتشال عنوان المحفظة.",
+  payoutWalletConfirmRemove: "متأكد إنك عايز تشيل عنوان المحفظة؟",
+  payoutWalletConfirmRemoveYes: "أيوه، شيله",
+  payoutWalletCancel: "إلغاء",
   payoutWalletMissing: "مش متسجل عنوان محفظة — الدفعات مش هتوصلك من غيره.",
   deliverNeedsWallet:
     "احفظ عنوان محفظتك من تبويب المحفظة الأول عشان تقدر تسلّم — من غيره الدفعة مش هتوصلك.",
@@ -1116,6 +1122,12 @@ const en: Dict = {
   payoutWalletPlaceholder: "G… (56 characters)",
   payoutWalletSave: "Save address",
   payoutWalletSaved: "Your wallet address was saved ✓",
+  payoutWalletEdit: "Edit",
+  payoutWalletRemove: "Remove",
+  payoutWalletRemoved: "Wallet address removed.",
+  payoutWalletConfirmRemove: "Are you sure you want to remove your wallet address?",
+  payoutWalletConfirmRemoveYes: "Yes, remove it",
+  payoutWalletCancel: "Cancel",
   payoutWalletMissing: "No wallet address saved — payouts can't reach you without it.",
   deliverNeedsWallet:
     "Save your wallet address in the Wallet tab first so you can deliver — without it the payout can't reach you.",
@@ -2875,7 +2887,7 @@ export function App() {
         </header>
 
         <FavoritesProvider session={session} demo={demo}>
-        <main className="mx-auto max-w-5xl px-4 pb-10 pl-20 xl:pl-4">
+        <main className="mx-auto max-w-5xl px-4 pb-28 pl-20 xl:pl-4">
           {demo ? (
             <DemoMode onExit={exitDemo} />
           ) : profileUid != null ? (
@@ -2943,6 +2955,16 @@ export function App() {
           )}
         </main>
         </FavoritesProvider>
+
+        {/* Solid footer bar (2026-12-01): the last Market card was cut off
+            behind the browser's bottom bar. The footer is fixed and the
+            main content carries pb-28, so the last card scrolls fully above
+            it and is never hidden behind the footer or the browser chrome. */}
+        <footer className="fixed bottom-0 left-0 right-0 z-40 border-t border-white/10 bg-[#22104a] py-3 text-center">
+          <p className="font-display text-sm font-black text-white">
+            PiGigz <span className="text-[var(--gold)]">· Powered by Pi</span>
+          </p>
+        </footer>
 
         {!demo && (
         <nav
@@ -6910,12 +6932,30 @@ function WalletPanel({
   const queryClient = useQueryClient();
   const [addr, setAddr] = useState("");
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
+  // Single wallet, editable (2026-12-01): the saved address can be edited
+  // or removed — but there is only ever ONE wallet field, never a list and
+  // never an "add another wallet" option.
+  const [editing, setEditing] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const saveAddress = useMutation({
     mutationFn: async () =>
       await api.setWalletAddress({ auth: authOf(session!), walletAddress: addr.trim() }),
     onSuccess: () => {
       setSaveMsg(t.payoutWalletSaved);
       setAddr("");
+      setEditing(false);
+      void queryClient.invalidateQueries({ queryKey: ["wallet", session?.piUid ?? ""] });
+    },
+    onError: (err: unknown) =>
+      setSaveMsg(err instanceof Error && err.message ? err.message : t.actionErrGeneric),
+  });
+  const removeAddress = useMutation({
+    mutationFn: async () => await api.removeWalletAddress({ auth: authOf(session!) }),
+    onSuccess: () => {
+      setSaveMsg(t.payoutWalletRemoved);
+      setAddr("");
+      setEditing(false);
+      setConfirmRemove(false);
       void queryClient.invalidateQueries({ queryKey: ["wallet", session?.piUid ?? ""] });
     },
     onError: (err: unknown) =>
@@ -7000,44 +7040,137 @@ function WalletPanel({
             <h3 className="font-display text-lg font-black">{t.payoutWalletTitle}</h3>
             <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">{t.payoutWalletHint}</p>
             {w.walletAddress ? (
-              <p
-                className="mt-3 break-all rounded-xl bg-white/5 px-3 py-2 font-mono text-xs"
-                dir="ltr"
-              >
-                {w.walletAddress}
-              </p>
+              <>
+                <p
+                  className="mt-3 break-all rounded-xl bg-white/5 px-3 py-2 font-mono text-xs"
+                  dir="ltr"
+                >
+                  {w.walletAddress}
+                </p>
+                {editing ? (
+                  <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                    <input
+                      type="text"
+                      value={addr}
+                      onChange={(e) => {
+                        setAddr(e.target.value);
+                        setSaveMsg(null);
+                      }}
+                      placeholder={t.payoutWalletPlaceholder}
+                      dir="ltr"
+                      className="min-w-0 flex-1 rounded-full border border-[var(--border)] bg-transparent px-4 py-2 font-mono text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => saveAddress.mutate()}
+                      disabled={saveAddress.isPending || !addr.trim()}
+                      className="h-[42px] shrink-0 rounded-xl bg-[rgba(255,255,255,.92)] px-4 py-2 font-display text-sm font-black text-[#2a1160] disabled:opacity-60"
+                    >
+                      {t.payoutWalletSave}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditing(false);
+                        setAddr("");
+                        setSaveMsg(null);
+                      }}
+                      className="h-[42px] shrink-0 rounded-xl border border-[var(--border)] px-4 py-2 font-display text-sm font-black disabled:opacity-60"
+                    >
+                      {t.payoutWalletCancel}
+                    </button>
+                  </div>
+                ) : confirmRemove ? (
+                  <div className="mt-3">
+                    <p className="text-sm font-bold">{t.payoutWalletConfirmRemove}</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => removeAddress.mutate()}
+                        disabled={removeAddress.isPending}
+                        className="h-[42px] shrink-0 rounded-xl bg-red-600 px-4 py-2 font-display text-sm font-black text-white disabled:opacity-60"
+                      >
+                        {t.payoutWalletConfirmRemoveYes}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRemove(false)}
+                        className="h-[42px] shrink-0 rounded-xl border border-[var(--border)] px-4 py-2 font-display text-sm font-black disabled:opacity-60"
+                      >
+                        {t.payoutWalletCancel}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddr(w.walletAddress ?? "");
+                        setEditing(true);
+                        setSaveMsg(null);
+                      }}
+                      className="h-[42px] shrink-0 rounded-xl bg-[rgba(255,255,255,.92)] px-4 py-2 font-display text-sm font-black text-[#2a1160] disabled:opacity-60"
+                    >
+                      {t.payoutWalletEdit}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRemove(true)}
+                      className="h-[42px] shrink-0 rounded-xl border border-red-500/60 px-4 py-2 font-display text-sm font-black text-red-500 disabled:opacity-60"
+                    >
+                      {t.payoutWalletRemove}
+                    </button>
+                  </div>
+                )}
+                {saveMsg && (
+                  <p
+                    className={`mt-2 text-sm font-bold ${
+                      saveAddress.isError || removeAddress.isError
+                        ? "text-red-600"
+                        : "text-emerald-600"
+                    }`}
+                  >
+                    {saveMsg}
+                  </p>
+                )}
+              </>
             ) : (
-              <p className="mt-3 text-sm font-bold text-red-600">{t.payoutWalletMissing}</p>
-            )}
-            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-              <input
-                type="text"
-                value={addr}
-                onChange={(e) => {
-                  setAddr(e.target.value);
-                  setSaveMsg(null);
-                }}
-                placeholder={t.payoutWalletPlaceholder}
-                dir="ltr"
-                className="min-w-0 flex-1 rounded-full border border-[var(--border)] bg-transparent px-4 py-2 font-mono text-sm"
-              />
-              <button
-                type="button"
-                onClick={() => saveAddress.mutate()}
-                disabled={saveAddress.isPending || !addr.trim()}
-                className="h-[42px] shrink-0 rounded-xl bg-[rgba(255,255,255,.92)] px-4 py-2 font-display text-sm font-black text-[#2a1160] disabled:opacity-60"
-              >
-                {t.payoutWalletSave}
-              </button>
-            </div>
-            {saveMsg && (
-              <p
-                className={`mt-2 text-sm font-bold ${
-                  saveAddress.isError ? "text-red-600" : "text-emerald-600"
-                }`}
-              >
-                {saveMsg}
-              </p>
+              <>
+                <p className="mt-3 text-sm font-bold text-red-600">{t.payoutWalletMissing}</p>
+                <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                  <input
+                    type="text"
+                    value={addr}
+                    onChange={(e) => {
+                      setAddr(e.target.value);
+                      setSaveMsg(null);
+                    }}
+                    placeholder={t.payoutWalletPlaceholder}
+                    dir="ltr"
+                    className="min-w-0 flex-1 rounded-full border border-[var(--border)] bg-transparent px-4 py-2 font-mono text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => saveAddress.mutate()}
+                    disabled={saveAddress.isPending || !addr.trim()}
+                    className="h-[42px] shrink-0 rounded-xl bg-[rgba(255,255,255,.92)] px-4 py-2 font-display text-sm font-black text-[#2a1160] disabled:opacity-60"
+                  >
+                    {t.payoutWalletSave}
+                  </button>
+                </div>
+                {saveMsg && (
+                  <p
+                    className={`mt-2 text-sm font-bold ${
+                      saveAddress.isError || removeAddress.isError
+                        ? "text-red-600"
+                        : "text-emerald-600"
+                    }`}
+                  >
+                    {saveMsg}
+                  </p>
+                )}
+              </>
             )}
           </div>
 
