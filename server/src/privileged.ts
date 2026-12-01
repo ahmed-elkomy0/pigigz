@@ -77,6 +77,38 @@ function stellarAmount(n: number): string {
   return n.toFixed(7).replace(/0+$/, "").replace(/\.$/, ".0");
 }
 
+/** Horizon answers 404 for an account that does not exist (yet). Exported
+ *  for unit tests — the payout flow depends on this exact shape. */
+export function isHorizonNotFound(e: unknown): boolean {
+  const status =
+    (e as { response?: { status?: unknown } })?.response?.status ??
+    (e as { status?: unknown })?.status;
+  if (status === 404) return true;
+  const msg = e instanceof Error ? e.message : "";
+  return /not found/i.test(msg);
+}
+
+/**
+ * Stellar SDK v17 hides Horizon's result_codes behind a generic message —
+ * surface them so the stored payoutError names the failure instead of
+ * saying only "400 Bad Request". Exported for unit tests.
+ */
+export function stellarFailureDetail(e: unknown): string {
+  const fallback = e instanceof Error ? e.message : "unknown error";
+  const data = (e as { response?: { data?: unknown } })?.response?.data as
+    | {
+        extras?: {
+          result_codes?: { transaction?: string; operations?: string[] };
+        };
+      }
+    | undefined;
+  const codes = data?.extras?.result_codes;
+  if (!codes) return fallback;
+  const ops = (codes.operations ?? []).join(",");
+  const detail = `فشل إرسال الدفعة على الشبكة (${codes.transaction ?? "?"}${ops ? ` / ${ops}` : ""})`;
+  return `${detail} — ${fallback}`.slice(0, 300);
+}
+
 export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   piConfig() {
     const apiKey = serverEnv("PI_NETWORK_API_KEY");
@@ -120,6 +152,21 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       );
     const horizon = new Horizon.Server(PI_HORIZON_URL);
     const source = Keypair.fromSecret(seed);
+    // Wallet-existence check (2026-12-01): a seller must create/activate
+    // their Pi wallet on-chain BEFORE the payout is attempted — submitting
+    // to a nonexistent account fails with a cryptic 400. Fail here with a
+    // clear message instead; the retry resumes from the stored payout id
+    // once the wallet exists, and nothing is submitted twice.
+    try {
+      await horizon.loadAccount(destination);
+    } catch (e) {
+      if (isHorizonNotFound(e)) {
+        throw new Error(
+          "محفظة الفريلانسر لسه مش مفعّلة على الشبكة — لازم يفتح محفظة Pi الأول وبعدين نعيد المحاولة.",
+        );
+      }
+      throw e;
+    }
     const account = await horizon.loadAccount(source.publicKey());
     let fee = "100000";
     try {
@@ -142,7 +189,14 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       .setTimeout(180)
       .build();
     tx.sign(source);
-    const submitted = await horizon.submitTransaction(tx);
+    let submitted: { hash: string };
+    try {
+      submitted = await horizon.submitTransaction(tx);
+    } catch (e) {
+      // Surface Horizon's result_codes (tx_failed / op_no_destination / …)
+      // so the stored payoutError names the failure.
+      throw new Error(stellarFailureDetail(e));
+    }
     return { txid: submitted.hash };
   },
 });
