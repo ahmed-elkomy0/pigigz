@@ -502,6 +502,27 @@ function sanitizePaymentError(e: unknown): string {
   return msg.slice(0, 300);
 }
 
+/** One-line summary of a Pi payment's recorded state, for payout errors.
+ *  Exported for unit tests — the idempotent-complete path depends on it. */
+export function piPaymentStateSummary(p: PiPlatformPayment): string {
+  const s = p.status;
+  const tx = p.transaction;
+  return (
+    `approved=${s.developer_approved} tx_verified=${s.transaction_verified} ` +
+    `completed=${s.developer_completed} cancelled=${s.cancelled} ` +
+    `user_cancelled=${s.user_cancelled} tx=${tx ? `${tx.txid.slice(0, 12)}… ok=${tx.verified}` : "none"}`
+  );
+}
+
+/** Reads developer_completed off a Pi /complete response (null when unknown).
+ *  Exported for unit tests. */
+export function piCompleteMarkedDone(data: unknown): boolean | null {
+  const status = (data as { status?: { developer_completed?: unknown } } | null)
+    ?.status;
+  if (!status || typeof status.developer_completed !== "boolean") return null;
+  return status.developer_completed;
+}
+
 type PaymentIntentRow = typeof schema.paymentIntents.$inferSelect;
 
 /**
@@ -758,15 +779,46 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
         .where(eq(schema.orders.id, orderId));
     }
 
+    const markPayoutCompleted = async () => {
+      await db
+        .update(schema.orders)
+        .set({ payoutStatus: "completed", payoutError: null })
+        .where(eq(schema.orders.id, orderId));
+    };
+
     // Step 3: complete the payment on the Pi Platform.
-    await piApi(ctx, `/payments/${encodeURIComponent(payoutId)}/complete`, {
-      method: "POST",
-      body: { txid: payoutTxid },
-    });
-    await db
-      .update(schema.orders)
-      .set({ payoutStatus: "completed", payoutError: null })
-      .where(eq(schema.orders.id, orderId));
+    // Idempotent: a payout whose tx already went out may already be
+    // completed on Pi's side (first complete succeeded, response lost) —
+    // check first when resuming, and after any failed complete ask Pi for
+    // the payment's real state instead of failing on a bare error.
+    if (order.payoutTxid) {
+      const current = await getPiPayment(ctx, payoutId).catch(() => null);
+      if (current?.status.developer_completed) {
+        await markPayoutCompleted();
+        ctx.invalidateQueries();
+        return;
+      }
+    }
+    try {
+      const done = await piApi(ctx, `/payments/${encodeURIComponent(payoutId)}/complete`, {
+        method: "POST",
+        body: { txid: payoutTxid },
+      });
+      if (piCompleteMarkedDone(done) === false)
+        throw new Error("Pi رجّع تأكيد الدفعة من غير ما يعلّمها مكتملة");
+    } catch (e) {
+      const current = await getPiPayment(ctx, payoutId).catch(() => null);
+      if (current?.status.developer_completed) {
+        await markPayoutCompleted();
+        ctx.invalidateQueries();
+        return;
+      }
+      const state = current
+        ? ` — حالة الدفعة عند Pi: ${piPaymentStateSummary(current)}`
+        : " — وتعذّر قراءة حالة الدفعة من Pi";
+      throw new Error(`${sanitizePaymentError(e)}${state}`);
+    }
+    await markPayoutCompleted();
   } catch (e) {
     try {
       await db
@@ -3111,15 +3163,39 @@ export const Actions = {
       const intent = intentRows[0];
 
       if (payment.status.developer_approved && payment.transaction?.txid) {
-        await piApi(ctx, `/payments/${encodeURIComponent(args.paymentId)}/complete`, {
-          method: "POST",
-          body: { txid: payment.transaction.txid },
-        });
+        const txid = payment.transaction.txid;
+        try {
+          const done = await piApi(ctx, `/payments/${encodeURIComponent(args.paymentId)}/complete`, {
+            method: "POST",
+            body: { txid },
+          });
+          if (piCompleteMarkedDone(done) === false)
+            throw new Error("Pi رجّع تأكيد الدفعة من غير ما يعلّمها مكتملة");
+        } catch (e) {
+          // The complete may have landed while its response was lost, or
+          // Pi may refuse it for a state reason — ask Pi what it actually
+          // recorded before giving up, and surface that state.
+          const current = await getPiPayment(ctx, args.paymentId).catch(() => null);
+          if (current?.status.developer_completed) {
+            let orderId: number | null = null;
+            if (intent && intent.buyerPiUid === user.piUid) {
+              const ready: PaymentIntentRow = { ...intent, piTxid: txid };
+              const done = await fulfillIntent(ctx, ready);
+              orderId = done.orderId;
+            }
+            ctx.invalidateQueries();
+            return { ok: true, resolution: "completed", orderId };
+          }
+          const state = current
+            ? ` — حالة الدفعة عند Pi: ${piPaymentStateSummary(current)}`
+            : " — وتعذّر قراءة حالة الدفعة من Pi";
+          throw new Error(`${sanitizePaymentError(e)}${state}`);
+        }
         let orderId: number | null = null;
         if (intent && intent.buyerPiUid === user.piUid) {
           const ready: PaymentIntentRow = {
             ...intent,
-            piTxid: payment.transaction.txid,
+            piTxid: txid,
           };
           const done = await fulfillIntent(ctx, ready);
           orderId = done.orderId;

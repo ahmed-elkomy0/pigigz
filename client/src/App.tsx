@@ -328,6 +328,8 @@ const ar = {
     "إنت في بيئة Pi Sandbox (تجربة Testnet) — الدخول بحساب Pi بيشتغل من هنا.",
   incompletePayment: (id: string) =>
     `عندك دفعة قديمة غير مكتملة على حسابك (رقمها ${id}) — هتتكمل أو تتلغي يدويًا.`,
+  retryIncompleteBtn: "حاول إصلاحها تاني",
+  resolvingIncomplete: "بيتم إصلاح الدفعة المعلّقة…",
   loginErrorSdk:
     "Pi SDK مش متاح هنا. افتح PiGigz من بيئة Pi (الـ Sandbox للتجربة) وسجّل دخولك.",
   loginErrorGeneric:
@@ -527,6 +529,10 @@ const ar = {
     simulated: "اتحرّرت (وضع المحاكاة)",
   } as Record<string, string>,
   retryPayoutBtn: "إعادة محاولة دفع الفريلانسر",
+  fixStuckPaymentBtn: "إصلاح الدفعة المعلّقة وحاول الدفع تاني",
+  fixStuckPaymentNeedsRelogin:
+    "مفيش دفعة معلّقة متسجلة في الجلسة دي — سجّل خروج ودخول تاني عشان Pi يبلّغ التطبيق بيها، وبعدها حاول تاني.",
+  fixStuckPaymentStillStuck: "الدفعة المعلّقة لسه مخلصتش — جرّب تاني بعد شوية.",
   payoutPendingWallet: "أرباح مكتملة لسه في طريقها لمحفظتك",
   incompleteResolved: (r: string): string =>
     r === "completed"
@@ -788,6 +794,8 @@ const en: Dict = {
   loginHintSandbox: "You're in the Pi Sandbox (Testnet testing) — Pi login works from here.",
   incompletePayment: (id) =>
     `You have an old incomplete payment on your account (ID ${id}) — it will be completed or cancelled manually.`,
+  retryIncompleteBtn: "Try fixing again",
+  resolvingIncomplete: "Fixing the stuck payment…",
   loginErrorSdk: "The Pi SDK isn't available here. Open PiGigz inside Pi's environment (the Sandbox, for testing) and log in.",
   loginErrorGeneric:
     "Login didn't complete. Make sure you're in Pi's environment for this app (the Sandbox while it's on Testnet), signed in to Pi, and approve the login request.",
@@ -980,6 +988,10 @@ const en: Dict = {
     simulated: "Released (simulation mode)",
   },
   retryPayoutBtn: "Retry freelancer payout",
+  fixStuckPaymentBtn: "Fix the stuck payment and retry the payout",
+  fixStuckPaymentNeedsRelogin:
+    "No stuck payment was reported in this session — sign out and back in so Pi reports it to the app, then try again.",
+  fixStuckPaymentStillStuck: "The stuck payment still isn't resolved — try again in a bit.",
   payoutPendingWallet: "Completed earnings still on their way to your wallet",
   incompleteResolved: (r: string): string =>
     r === "completed"
@@ -2514,9 +2526,67 @@ export function App() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginSandboxHint, setLoginSandboxHint] = useState(false);
-  const [incompletePaymentId, setIncompletePaymentId] = useState<string | null>(null);
+  // Every incomplete payment Pi reports (several can be reported in one
+  // login — keep them all, not just the last one). The login gate only
+  // shows the first; the banner below lists them all.
+  const [incompletePaymentIds, setIncompletePaymentIds] = useState<string[]>([]);
   const [incompleteResolvedMsg, setIncompleteResolvedMsg] = useState<string | null>(null);
-  const resolvingIncompleteRef = useRef<string | null>(null);
+  const [resolvingIncomplete, setResolvingIncomplete] = useState(false);
+  const [incompleteError, setIncompleteError] = useState<string | null>(null);
+  const incompletePaymentId = incompletePaymentIds[0] ?? null;
+  const resolvingIncompleteRef = useRef(false);
+  const attemptedIncompleteRef = useRef<Set<string>>(new Set());
+  const viewResolveKeyRef = useRef("");
+
+  // Resolves every given incomplete payment id in turn. A failure keeps
+  // that id listed so the banner + manual retry stay visible. Returns
+  // true when every id in this run resolved.
+  const resolveStoredIncompletePayments = useCallback(
+    async (ids: string[]): Promise<boolean> => {
+      if (!session || ids.length === 0) return false;
+      if (resolvingIncompleteRef.current) return false;
+      resolvingIncompleteRef.current = true;
+      setResolvingIncomplete(true);
+      setIncompleteError(null);
+      let remaining = [...ids];
+      for (const paymentId of ids) {
+        try {
+          const res = await api.resolveIncompletePayment({
+            auth: authOf(session),
+            paymentId,
+          });
+          if (res.resolution !== "not_configured") {
+            remaining = remaining.filter((id) => id !== paymentId);
+            setIncompleteResolvedMsg(t.incompleteResolved(res.resolution));
+          }
+        } catch (e) {
+          // Keep this id in the list so the banner + manual retry stay visible.
+          setIncompleteError(
+            e instanceof Error && e.message ? e.message : t.actionErrGeneric,
+          );
+        }
+      }
+      setIncompletePaymentIds((prev) =>
+        prev.filter((id) => remaining.includes(id) || !ids.includes(id)),
+      );
+      if (remaining.length < ids.length) {
+        void queryClient.invalidateQueries({ queryKey: ["orders"] });
+        void queryClient.invalidateQueries({ queryKey: ["stats"] });
+      }
+      resolvingIncompleteRef.current = false;
+      setResolvingIncomplete(false);
+      return remaining.length === 0;
+    },
+    [session, queryClient, t],
+  );
+
+  // Manual retry for the banner button: re-attempts every stored id.
+  async function retryIncompletePayments() {
+    if (!session || incompletePaymentIds.length === 0) return;
+    incompletePaymentIds.forEach((id) => attemptedIncompleteRef.current.delete(id));
+    viewResolveKeyRef.current = "";
+    await resolveStoredIncompletePayments(incompletePaymentIds);
+  }
 
   const stats = useQuery({
     queryKey: ["stats"],
@@ -2645,7 +2715,9 @@ export function App() {
     setLoginBusy(true);
     try {
       const authResult = await window.Pi.authenticate(PI_SCOPES, (payment) =>
-        setIncompletePaymentId(payment.identifier),
+        setIncompletePaymentIds((ids) =>
+          ids.includes(payment.identifier) ? ids : [...ids, payment.identifier],
+        ),
       );
       const next: PiSession = {
         piUid: authResult.user.uid,
@@ -2694,8 +2766,11 @@ export function App() {
     window.localStorage.removeItem(SESSION_KEY);
     setSession(null);
     setProfile(null);
-    setIncompletePaymentId(null);
+    setIncompletePaymentIds([]);
     setIncompleteResolvedMsg(null);
+    setIncompleteError(null);
+    attemptedIncompleteRef.current = new Set();
+    viewResolveKeyRef.current = "";
     setLoginError(null);
     setLoginSandboxHint(false);
   }
@@ -2703,26 +2778,28 @@ export function App() {
   // An incomplete payment reported during Pi.authenticate is resolved
   // server-side as soon as we have a session: completed (and its escrow
   // order created) when it was approved with a transaction, else cancelled.
+  // Pi can report several in one login — resolve each in turn.
   useEffect(() => {
-    if (!session || !incompletePaymentId) return;
-    if (resolvingIncompleteRef.current === incompletePaymentId) return;
-    resolvingIncompleteRef.current = incompletePaymentId;
-    const paymentId = incompletePaymentId;
-    void api
-      .resolveIncompletePayment({ auth: authOf(session), paymentId })
-      .then((res) => {
-        if (res.resolution !== "not_configured") {
-          setIncompletePaymentId(null);
-          setIncompleteResolvedMsg(t.incompleteResolved(res.resolution));
-          void queryClient.invalidateQueries({ queryKey: ["orders"] });
-          void queryClient.invalidateQueries({ queryKey: ["stats"] });
-        }
-      })
-      .catch(() => {
-        /* keep the manual note visible; resolution retries next login */
-        resolvingIncompleteRef.current = null;
-      });
-  }, [session, incompletePaymentId, queryClient, t]);
+    if (!session) return;
+    const pending = incompletePaymentIds.filter(
+      (id) => !attemptedIncompleteRef.current.has(id),
+    );
+    if (pending.length === 0) return;
+    pending.forEach((id) => attemptedIncompleteRef.current.add(id));
+    void resolveStoredIncompletePayments(pending);
+  }, [session, incompletePaymentIds, resolveStoredIncompletePayments]);
+
+  // Opening the Orders or Wallet view re-attempts resolution of any
+  // still-stuck ids — the stuck payment blocks payouts, so the fix is
+  // offered where the payout is, not only right after login.
+  useEffect(() => {
+    if (!session || (view !== "orders" && view !== "wallet")) return;
+    if (incompletePaymentIds.length === 0) return;
+    const key = `${view}:${incompletePaymentIds.join(",")}`;
+    if (viewResolveKeyRef.current === key) return;
+    viewResolveKeyRef.current = key;
+    void resolveStoredIncompletePayments(incompletePaymentIds);
+  }, [view, session, incompletePaymentIds, resolveStoredIncompletePayments]);
 
   const loginGateProps: LoginGateProps = {
     sdkReady,
@@ -2884,10 +2961,27 @@ export function App() {
                 </a>
               </p>
             )}
-            {incompletePaymentId && session && (
-              <p className="pb-1 text-xs font-semibold text-[#ffe1a8]">
-                {t.incompletePayment(incompletePaymentId)}
-              </p>
+            {incompletePaymentIds.length > 0 && session && (
+              <div className="pb-1">
+                {incompletePaymentIds.map((id) => (
+                  <p key={id} className="text-xs font-semibold text-[#ffe1a8]">
+                    {t.incompletePayment(id)}
+                  </p>
+                ))}
+                <button
+                  type="button"
+                  disabled={resolvingIncomplete}
+                  onClick={() => void retryIncompletePayments()}
+                  className="mt-1.5 rounded-full border border-[#ffe1a8] px-3 py-1.5 font-display text-xs font-black text-[#ffe1a8] disabled:opacity-60"
+                >
+                  {resolvingIncomplete ? t.resolvingIncomplete : t.retryIncompleteBtn}
+                </button>
+                {incompleteError && (
+                  <p className="mt-1 text-xs font-semibold text-[#ffb4b4]">
+                    {incompleteError}
+                  </p>
+                )}
+              </div>
             )}
             {incompleteResolvedMsg && (
               <p className="pb-1 text-xs font-semibold text-[#b8f4d4]">
@@ -3085,6 +3179,10 @@ export function App() {
                   session={session}
                   loginGateProps={loginGateProps}
                   onOpenProfile={openProfile}
+                  incompletePaymentIds={incompletePaymentIds}
+                  onResolveIncomplete={() =>
+                    resolveStoredIncompletePayments(incompletePaymentIds)
+                  }
                 />
               )}
               {view === "wallet" && (
@@ -6498,10 +6596,14 @@ function OrdersPanel({
   session,
   loginGateProps,
   onOpenProfile,
+  incompletePaymentIds,
+  onResolveIncomplete,
 }: {
   session: PiSession | null;
   loginGateProps: LoginGateProps;
   onOpenProfile: (uid: string) => void;
+  incompletePaymentIds: string[];
+  onResolveIncomplete: () => Promise<boolean>;
 }) {
   const { t } = useI18n();
   const [filter, setFilter] = useState<OrderFilter>("all");
@@ -6569,7 +6671,14 @@ function OrdersPanel({
       )}
       <div className="mt-4 space-y-4">
         {visibleOrders.map((order) => (
-          <OrderCard key={order.id} order={order} session={session} onOpenProfile={onOpenProfile} />
+          <OrderCard
+            key={order.id}
+            order={order}
+            session={session}
+            onOpenProfile={onOpenProfile}
+            incompletePaymentIds={incompletePaymentIds}
+            onResolveIncomplete={onResolveIncomplete}
+          />
         ))}
       </div>
     </section>
@@ -6695,10 +6804,14 @@ function OrderCard({
   order,
   session,
   onOpenProfile,
+  incompletePaymentIds,
+  onResolveIncomplete,
 }: {
   order: Order;
   session: PiSession | null;
   onOpenProfile: (uid: string) => void;
+  incompletePaymentIds: string[];
+  onResolveIncomplete: () => Promise<boolean>;
 }) {
   const { t, lang } = useI18n();
   const queryClient = useQueryClient();
@@ -6768,6 +6881,30 @@ function OrderCard({
     onSuccess: invalidate,
     onError: onErr,
   });
+  // The payout fails with Pi's "ongoing payment" error when the SELLER
+  // (this payout's uid) still has an unfinished payment on Pi's side —
+  // the retry alone can never fix that. Offer the same stuck-payment fix
+  // here, because the viewer (the freelancer) is the one who can clear it.
+  const [fixingStuck, setFixingStuck] = useState(false);
+  const isOngoingPaymentError = (order.payoutError ?? "").includes("ongoing payment");
+  async function fixStuckPaymentAndRetry() {
+    setError(null);
+    if (incompletePaymentIds.length === 0) {
+      setError(t.fixStuckPaymentNeedsRelogin);
+      return;
+    }
+    setFixingStuck(true);
+    try {
+      const cleared = await onResolveIncomplete();
+      if (!cleared) {
+        setError(t.fixStuckPaymentStillStuck);
+        return;
+      }
+      retryPayout.mutate();
+    } finally {
+      setFixingStuck(false);
+    }
+  }
   const review = useMutation({
     mutationFn: async () =>
       await api.addReview({
@@ -6867,17 +7004,31 @@ function OrderCard({
           {session &&
             (isBuyer || isSeller) &&
             (order.payoutStatus === "failed" || order.payoutStatus === "pending") && (
-              <button
-                type="button"
-                disabled={retryPayout.isPending}
-                onClick={() => {
-                  setError(null);
-                  retryPayout.mutate();
-                }}
-                className="mt-2 rounded-full border border-[var(--gold)] px-4 py-2 font-display text-xs font-black text-[var(--gold)] disabled:opacity-60"
-              >
-                {t.retryPayoutBtn}
-              </button>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {isSeller &&
+                  isOngoingPaymentError &&
+                  order.payoutStatus === "failed" && (
+                    <button
+                      type="button"
+                      disabled={fixingStuck || retryPayout.isPending}
+                      onClick={() => void fixStuckPaymentAndRetry()}
+                      className="rounded-full border border-[var(--gold)] bg-[var(--gold-soft)] px-4 py-2 font-display text-xs font-black text-[var(--gold)] disabled:opacity-60"
+                    >
+                      {fixingStuck ? t.resolvingIncomplete : t.fixStuckPaymentBtn}
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  disabled={retryPayout.isPending || fixingStuck}
+                  onClick={() => {
+                    setError(null);
+                    retryPayout.mutate();
+                  }}
+                  className="rounded-full border border-[var(--gold)] px-4 py-2 font-display text-xs font-black text-[var(--gold)] disabled:opacity-60"
+                >
+                  {t.retryPayoutBtn}
+                </button>
+              </div>
             )}
         </div>
       )}
