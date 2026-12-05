@@ -155,20 +155,19 @@ export function matchPayoutTx(
 ): { ok: boolean; mismatches: string[] } {
   const mismatches: string[] = [];
   if (!tx.found) {
-    mismatches.push("المعاملة مش موجودة على الشبكة");
+    // Stable codes (not sentences): the client maps each to a localized
+    // line, so a chain mismatch reads right in either UI language.
+    mismatches.push("tx_not_found");
     return { ok: false, mismatches };
   }
-  if (tx.source !== expected.source)
-    mismatches.push("المصدر مش محفظة التطبيق");
+  if (tx.source !== expected.source) mismatches.push("bad_source");
   if (tx.destination !== expected.destination)
-    mismatches.push("الوجهة مش محفظة الفريلانسر");
+    mismatches.push("bad_destination");
   const amount = tx.amount === undefined ? NaN : Number(tx.amount);
   if (!Number.isFinite(amount) || Math.abs(amount - expected.amountPi) > 1e-7)
-    mismatches.push(
-      `المبلغ على الشبكة ${tx.amount ?? "؟"} π مش ${expected.amountPi} π`,
-    );
+    mismatches.push("bad_amount");
   if (tx.memoType !== "text" || tx.memo !== expected.memo)
-    mismatches.push("الملاحظة (memo) مش مطابقة لمعرّف الدفعة");
+    mismatches.push("bad_memo");
   return { ok: mismatches.length === 0, mismatches };
 }
 

@@ -502,6 +502,50 @@ function sanitizePaymentError(e: unknown): string {
   return msg.slice(0, 300);
 }
 
+/**
+ * Stable machine-readable payout-failure codes, stored in payoutError (and
+ * thrown by the payout actions) instead of hardcoded Arabic sentences:
+ * the client maps a code to a localized headline, so the error follows
+ * the UI language. Format: `code` or `code:detail` (detail is a short
+ * machine param, e.g. `to=GBUBNEJ3…`). Anything that is not a known code
+ * is shown verbatim (old rows, raw Pi API text) — never blank.
+ * Exported for unit tests.
+ */
+export const PAYOUT_ERROR_CODES = [
+  "pi_wallet_not_visible",
+  "seller_wallet_unknown",
+  "pi_no_payout_id",
+  "seller_no_pi_account",
+  "payout_pending_seed",
+  "pi_complete_not_marked",
+  "no_chain_tx",
+  "chain_tx_mismatch",
+  "pi_ongoing_payment",
+  "pi_payments_disabled",
+] as const;
+export type PayoutErrorCode = (typeof PAYOUT_ERROR_CODES)[number];
+
+export function payoutErrorCode(code: PayoutErrorCode, detail?: string): string {
+  return detail ? `${code}:${detail}` : code;
+}
+
+function isPayoutErrorCode(msg: string): boolean {
+  return (PAYOUT_ERROR_CODES as readonly string[]).some(
+    (code) =>
+      msg === code || msg.startsWith(`${code}:`) || msg.startsWith(`${code} — `),
+  );
+}
+
+/** Maps an attemptPayout failure to the stored payoutError string: coded
+ *  failures pass through, Pi's one-unfinished-payment wording becomes a
+ *  code (localized on the client), everything else stays verbatim. */
+export function encodePayoutError(e: unknown): string {
+  const msg = e instanceof Error ? e.message : "unknown error";
+  if (isPayoutErrorCode(msg)) return msg.slice(0, 300);
+  if (msg.includes("ongoing payment")) return "pi_ongoing_payment";
+  return msg.slice(0, 300);
+}
+
 /** One-line summary of a Pi payment's recorded state, for payout errors.
  *  Exported for unit tests — the idempotent-complete path depends on it. */
 export function piPaymentStateSummary(p: PiPlatformPayment): string {
@@ -706,9 +750,7 @@ async function recoverPayoutFromChainTx(
 ): Promise<{ piCancelled: boolean }> {
   const { orderId, payoutId, payoutTxid, sellerPiUid, sellerNetPi } = input;
   if (!payoutId || !payoutTxid)
-    throw new Error(
-      "مفيش معاملة على الشبكة للدفعة دي — جرّب إعادة المحاولة العادية الأول.",
-    );
+    throw new Error(payoutErrorCode("no_chain_tx"));
   const db = ctx.db<typeof schema>();
   const sellerRows = await db
     .select()
@@ -717,9 +759,7 @@ async function recoverPayoutFromChainTx(
     .limit(1);
   const destination = sellerRows[0]?.walletAddress ?? null;
   if (!destination)
-    throw new Error(
-      "عنوان محفظة الفريلانسر مش معروف — لازم الفريلانسر يسجّل دخول من جديد ويوافق على صلاحية عنوان المحفظة.",
-    );
+    throw new Error(payoutErrorCode("seller_wallet_unknown"));
   const verified = await ctx.executePrivileged(privileged.verifyPayoutTx, {
     txid: payoutTxid,
     destination,
@@ -728,7 +768,7 @@ async function recoverPayoutFromChainTx(
   });
   if (!verified.ok)
     throw new Error(
-      `المعاملة على الشبكة مش مطابقة للدفعة (${verified.mismatches.join("؛ ")}) — الدفع متسجّلش مكتمل.`,
+      payoutErrorCode("chain_tx_mismatch", verified.mismatches.join(";")),
     );
   const piCancelled = await cancelPiPaymentQuietly(ctx, payoutId);
   await db
@@ -764,8 +804,7 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
         .update(schema.orders)
         .set({
           payoutStatus: "failed",
-          payoutError:
-            "الفريلانسر ملوش حساب Pi مربوط بالطلب، فالدفع التلقائي مش متاح — الدفع بيتم يدويًا.",
+          payoutError: payoutErrorCode("seller_no_pi_account"),
         })
         .where(eq(schema.orders.id, orderId));
       return;
@@ -794,8 +833,7 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
         .update(schema.orders)
         .set({
           payoutStatus: "pending",
-          payoutError:
-            "الدفعة معلّقة: المطوّر لسه محطش PI_WALLET_SEED في إعدادات أسرار السيرفر عشان التطبيق يقدر يدفع للفريلانسر.",
+          payoutError: payoutErrorCode("payout_pending_seed"),
         })
         .where(eq(schema.orders.id, orderId));
       return;
@@ -812,8 +850,7 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
         .update(schema.orders)
         .set({
           payoutStatus: "failed",
-          payoutError:
-            "عنوان محفظة الفريلانسر مش معروف — لازم الفريلانسر يسجّل دخول من جديد ويوافق على صلاحية عنوان المحفظة، وبعدين إعادة المحاولة هتكمل الدفع.",
+          payoutError: payoutErrorCode("seller_wallet_unknown"),
         })
         .where(eq(schema.orders.id, orderId));
       return;
@@ -836,7 +873,7 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
       });
       payoutId =
         typeof created.identifier === "string" ? created.identifier : null;
-      if (!payoutId) throw new Error("Pi لم يرجع معرّف دفعة للفريلانسر");
+      if (!payoutId) throw new Error(payoutErrorCode("pi_no_payout_id"));
       await db
         .update(schema.orders)
         .set({ payoutId, payoutStatus: "pending", payoutError: null })
@@ -862,7 +899,12 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
           .update(schema.orders)
           .set({ payoutId: null })
           .where(eq(schema.orders.id, orderId));
-        throw new Error("Pi لسه مش شايف محفظة الفريلانسر — استنى شوية وحاول تاني");
+        throw new Error(
+          payoutErrorCode(
+            "pi_wallet_not_visible",
+            `to=${recordedTo.slice(0, 8)}…`,
+          ),
+        );
       }
     }
 
@@ -908,7 +950,7 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
         body: { txid: payoutTxid },
       });
       if (piCompleteMarkedDone(done) === false)
-        throw new Error("Pi رجّع تأكيد الدفعة من غير ما يعلّمها مكتملة");
+        throw new Error(payoutErrorCode("pi_complete_not_marked"));
     } catch (e) {
       const current = await getPiPayment(ctx, payoutId).catch(() => null);
       if (current?.status.developer_completed) {
@@ -952,7 +994,7 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
     try {
       await db
         .update(schema.orders)
-        .set({ payoutStatus: "failed", payoutError: sanitizePaymentError(e) })
+        .set({ payoutStatus: "failed", payoutError: encodePayoutError(e) })
         .where(eq(schema.orders.id, orderId));
     } catch {
       /* the order itself is already completed; the payout can be retried */
@@ -1608,13 +1650,9 @@ export const Actions = {
         return { ok: true, piCancelled: false };
       const cfg = await piConfig(ctx);
       if (!cfg.paymentsEnabled)
-        throw new Error(
-          "الدفع الحقيقي بـ Pi مش مفعّل على السيرفر: المطوّر لسه محطش PI_NETWORK_API_KEY في إعدادات أسرار السيرفر.",
-        );
+        throw new Error(payoutErrorCode("pi_payments_disabled"));
       if (!cfg.payoutsEnabled)
-        throw new Error(
-          "الدفعة معلّقة: المطوّر لسه محطش PI_WALLET_SEED في إعدادات أسرار السيرفر عشان التطبيق يقدر يتأكد من الدفع على الشبكة.",
-        );
+        throw new Error(payoutErrorCode("payout_pending_seed"));
       const { piCancelled } = await recoverPayoutFromChainTx(ctx, {
         orderId: order.id,
         payoutId: order.payoutId,
@@ -3363,7 +3401,7 @@ export const Actions = {
             body: { txid },
           });
           if (piCompleteMarkedDone(done) === false)
-            throw new Error("Pi رجّع تأكيد الدفعة من غير ما يعلّمها مكتملة");
+            throw new Error(payoutErrorCode("pi_complete_not_marked"));
         } catch (e) {
           // The complete may have landed while its response was lost, or
           // Pi may refuse it for a state reason — ask Pi what it actually
