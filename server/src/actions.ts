@@ -510,7 +510,8 @@ export function piPaymentStateSummary(p: PiPlatformPayment): string {
   return (
     `approved=${s.developer_approved} tx_verified=${s.transaction_verified} ` +
     `completed=${s.developer_completed} cancelled=${s.cancelled} ` +
-    `user_cancelled=${s.user_cancelled} tx=${tx ? `${tx.txid.slice(0, 12)}… ok=${tx.verified}` : "none"}`
+    `user_cancelled=${s.user_cancelled} tx=${tx ? `${tx.txid.slice(0, 12)}… ok=${tx.verified}` : "none"} ` +
+    `to=${p.to_address ? `${p.to_address.slice(0, 8)}…` : "none"}`
   );
 }
 
@@ -659,6 +660,85 @@ async function fulfillIntent(
 }
 
 /**
+ * Cancels a Pi payment and reports whether it ended in a terminal state.
+ * A payment that is already completed or cancelled counts as success, and
+ * a cancel that throws is re-checked the same way — the caller never has
+ * to depend on Pi's exact cancel error wording. Never throws.
+ */
+async function cancelPiPaymentQuietly(
+  ctx: Ctx,
+  paymentId: string,
+): Promise<boolean> {
+  const isTerminal = (p: PiPlatformPayment | null): boolean =>
+    Boolean(p?.status.developer_completed || p?.status.cancelled);
+  try {
+    const current = await getPiPayment(ctx, paymentId).catch(() => null);
+    if (isTerminal(current)) return true;
+    await piApi(ctx, `/payments/${encodeURIComponent(paymentId)}/cancel`, {
+      method: "POST",
+    });
+    return true;
+  } catch {
+    const current = await getPiPayment(ctx, paymentId).catch(() => null);
+    return isTerminal(current);
+  }
+}
+
+/**
+ * Recovers a payout whose transaction is verifiably on-chain but Pi's
+ * /complete keeps refusing it (e.g. Pi recorded a stale to_address for a
+ * fresh wallet, so tx verification can never pass): verifies the tx on
+ * Horizon (source = app wallet, destination = seller, amount = net,
+ * memo = payout id), cancels the stuck Pi payment so the seller is not
+ * blocked from future payments, and marks the payout completed.
+ * NEVER submits a new transaction — a mismatched tx throws and nothing
+ * is recorded as completed.
+ */
+async function recoverPayoutFromChainTx(
+  ctx: Ctx,
+  input: {
+    orderId: number;
+    payoutId: string | null;
+    payoutTxid: string | null;
+    sellerPiUid: string | null;
+    sellerNetPi: number;
+  },
+): Promise<{ piCancelled: boolean }> {
+  const { orderId, payoutId, payoutTxid, sellerPiUid, sellerNetPi } = input;
+  if (!payoutId || !payoutTxid)
+    throw new Error(
+      "مفيش معاملة على الشبكة للدفعة دي — جرّب إعادة المحاولة العادية الأول.",
+    );
+  const db = ctx.db<typeof schema>();
+  const sellerRows = await db
+    .select()
+    .from(schema.users)
+    .where(eq(schema.users.piUid, sellerPiUid ?? ""))
+    .limit(1);
+  const destination = sellerRows[0]?.walletAddress ?? null;
+  if (!destination)
+    throw new Error(
+      "عنوان محفظة الفريلانسر مش معروف — لازم الفريلانسر يسجّل دخول من جديد ويوافق على صلاحية عنوان المحفظة.",
+    );
+  const verified = await ctx.executePrivileged(privileged.verifyPayoutTx, {
+    txid: payoutTxid,
+    destination,
+    amountPi: sellerNetPi,
+    paymentId: payoutId,
+  });
+  if (!verified.ok)
+    throw new Error(
+      `المعاملة على الشبكة مش مطابقة للدفعة (${verified.mismatches.join("؛ ")}) — الدفع متسجّلش مكتمل.`,
+    );
+  const piCancelled = await cancelPiPaymentQuietly(ctx, payoutId);
+  await db
+    .update(schema.orders)
+    .set({ payoutStatus: "completed", payoutError: null })
+    .where(eq(schema.orders.id, orderId));
+  return { piCancelled };
+}
+
+/**
  * Runs (or resumes) the app_to_user payout for a completed order:
  * create the Pi payment (server key) → sign & submit on-chain (wallet
  * seed) → complete it (server key). Every step persists its identifiers
@@ -763,6 +843,29 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
         .where(eq(schema.orders.id, orderId));
     }
 
+    // Prevention (2026-12-05): Pi sometimes records an A2U payment before
+    // it knows the seller's wallet (fresh wallet) — then /complete can
+    // never verify the tx. When a payment was JUST created, check the
+    // recorded to_address: a DEFINITE mismatch means the tx would be
+    // doomed, so cancel it and clear the stored id (the retry creates a
+    // fresh payment) instead of submitting. Only a definite mismatch
+    // cancels — a missing to_address is left alone (Pi does not always
+    // populate it), and the on-chain recovery below covers the fallout.
+    if (!order.payoutId) {
+      const createdPayment = await getPiPayment(ctx, payoutId).catch(
+        () => null,
+      );
+      const recordedTo = createdPayment?.to_address ?? null;
+      if (recordedTo && recordedTo !== destination) {
+        await cancelPiPaymentQuietly(ctx, payoutId);
+        await db
+          .update(schema.orders)
+          .set({ payoutId: null })
+          .where(eq(schema.orders.id, orderId));
+        throw new Error("Pi لسه مش شايف محفظة الفريلانسر — استنى شوية وحاول تاني");
+      }
+    }
+
     // Step 2: sign & submit the blockchain transaction from the app wallet
     // (privileged handler — the wallet seed never leaves it).
     let payoutTxid = order.payoutTxid;
@@ -812,6 +915,32 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
         await markPayoutCompleted();
         ctx.invalidateQueries();
         return;
+      }
+      // Last resort (2026-12-05): Pi has the tx on record but refuses to
+      // verify it (approved, OUR txid recorded, tx_verified=false) — the
+      // Design signature. Confirm from the chain, cancel the stuck Pi
+      // payment, and mark the payout completed. Never submits a second
+      // transaction. Gated on Pi having recorded our txid: if Pi never saw
+      // the tx, the failure may be transient and the plain retry stays
+      // the path.
+      if (
+        payoutTxid &&
+        current?.transaction?.txid === payoutTxid &&
+        !current.status.transaction_verified
+      ) {
+        try {
+          await recoverPayoutFromChainTx(ctx, {
+            orderId,
+            payoutId,
+            payoutTxid,
+            sellerPiUid: order.sellerPiUid,
+            sellerNetPi: order.sellerNetPi,
+          });
+          ctx.invalidateQueries();
+          return;
+        } catch {
+          /* recovery did not apply — keep the original Pi failure below */
+        }
       }
       const state = current
         ? ` — حالة الدفعة عند Pi: ${piPaymentStateSummary(current)}`
@@ -887,6 +1016,9 @@ const orderShape = z.object({
     .enum(["pending", "submitted", "completed", "failed", "simulated"])
     .nullable(),
   payoutError: z.string().nullable(),
+  /** On-chain tx of the payout once submitted; the client shows the
+   *  "confirm from the chain" recovery button only when this exists. */
+  payoutTxid: z.string().nullable(),
   deliveryNote: z.string().nullable(),
   createdAt: z.string(),
   deliveredAt: z.string().nullable(),
@@ -1273,6 +1405,7 @@ export const Actions = {
             paymentStatus: o.paymentStatus,
             payoutStatus: o.payoutStatus ?? null,
             payoutError: o.payoutError ?? null,
+            payoutTxid: o.payoutTxid ?? null,
             deliveryNote: o.deliveryNote,
             createdAt: o.createdAt.toISOString(),
             deliveredAt: o.deliveredAt ? o.deliveredAt.toISOString() : null,
@@ -1347,7 +1480,12 @@ export const Actions = {
       orderId: z.number().int().positive(),
     }),
     response: okResponse,
-    privileged: [privileged.piConfig, privileged.piApi, privileged.piSubmitPayout],
+    privileged: [
+      privileged.piConfig,
+      privileged.piApi,
+      privileged.piSubmitPayout,
+      privileged.verifyPayoutTx,
+    ],
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const user = await requirePiUser(ctx, args.auth);
       const db = ctx.db<typeof schema>();
@@ -1422,7 +1560,12 @@ export const Actions = {
       orderId: z.number().int().positive(),
     }),
     response: okResponse,
-    privileged: [privileged.piConfig, privileged.piApi, privileged.piSubmitPayout],
+    privileged: [
+      privileged.piConfig,
+      privileged.piApi,
+      privileged.piSubmitPayout,
+      privileged.verifyPayoutTx,
+    ],
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const user = await requirePiUser(ctx, args.auth);
       const { order } = await loadOrderParty(ctx, user, args.orderId);
@@ -1431,6 +1574,56 @@ export const Actions = {
       await attemptPayout(ctx, args.orderId);
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  recoverPayoutFromChain: defineAction({
+    description:
+      "Confirms a failed freelancer payout from its on-chain transaction when Pi's /complete keeps refusing it: verifies the tx on Horizon (source, destination, amount, memo), cancels the stuck Pi payment so the freelancer is not blocked from later payments, and marks the payout completed. Never submits a new transaction.",
+    request: z.object({
+      auth: piAuthShape,
+      orderId: z.number().int().positive(),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      piCancelled: z.boolean(),
+    }),
+    privileged: [
+      privileged.piConfig,
+      privileged.piApi,
+      privileged.verifyPayoutTx,
+    ],
+    async handler(
+      ctx,
+      args,
+    ): Promise<{ ok: true; piCancelled: boolean }> {
+      const user = await requirePiUser(ctx, args.auth);
+      const { order } = await loadOrderParty(ctx, user, args.orderId);
+      if (order.status !== "completed")
+        throw new Error("الدفع للفريلانسر بيتم بعد اكتمال الطلب بس");
+      if (
+        order.payoutStatus === "completed" ||
+        order.payoutStatus === "simulated"
+      )
+        return { ok: true, piCancelled: false };
+      const cfg = await piConfig(ctx);
+      if (!cfg.paymentsEnabled)
+        throw new Error(
+          "الدفع الحقيقي بـ Pi مش مفعّل على السيرفر: المطوّر لسه محطش PI_NETWORK_API_KEY في إعدادات أسرار السيرفر.",
+        );
+      if (!cfg.payoutsEnabled)
+        throw new Error(
+          "الدفعة معلّقة: المطوّر لسه محطش PI_WALLET_SEED في إعدادات أسرار السيرفر عشان التطبيق يقدر يتأكد من الدفع على الشبكة.",
+        );
+      const { piCancelled } = await recoverPayoutFromChainTx(ctx, {
+        orderId: order.id,
+        payoutId: order.payoutId,
+        payoutTxid: order.payoutTxid,
+        sellerPiUid: order.sellerPiUid,
+        sellerNetPi: order.sellerNetPi,
+      });
+      ctx.invalidateQueries();
+      return { ok: true, piCancelled };
     },
   }),
 

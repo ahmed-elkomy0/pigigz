@@ -50,6 +50,30 @@ export const privileged = definePrivilegedContracts({
     response: z.object({ txid: z.string() }),
     timeoutMs: 60000,
   },
+  /** Read-only on-chain proof for a payout: fetches the submitted tx from
+   *  Horizon and checks it against the expected payout (source = app
+   *  wallet, destination, amount, memo = payout id). Never submits. */
+  verifyPayoutTx: {
+    request: z.object({
+      txid: z.string().min(1).max(128),
+      destination: z.string().min(40).max(64),
+      amountPi: z.number().positive().max(100000),
+      paymentId: z.string().min(1).max(128),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      mismatches: z.array(z.string()),
+      tx: z.object({
+        found: z.boolean(),
+        source: z.string().optional(),
+        destination: z.string().optional(),
+        amount: z.string().optional(),
+        memo: z.string().optional(),
+        memoType: z.string().optional(),
+      }),
+    }),
+    timeoutMs: 30000,
+  },
 });
 
 const PI_API_BASE = "https://api.minepi.com/v2";
@@ -107,6 +131,45 @@ export function stellarFailureDetail(e: unknown): string {
   const ops = (codes.operations ?? []).join(",");
   const detail = `فشل إرسال الدفعة على الشبكة (${codes.transaction ?? "?"}${ops ? ` / ${ops}` : ""})`;
   return `${detail} — ${fallback}`.slice(0, 300);
+}
+
+/**
+ * Pure on-chain payout check (exported for unit tests): does a Horizon
+ * transaction match the payout it claims to be? All four fields must
+ * match — source is the app wallet, destination the seller, amount the
+ * net payout, memo the Pi payout id. Amounts compare numerically so
+ * Horizon's "2.0000000" equals 2.
+ */
+export type PayoutTxRecord = {
+  found: boolean;
+  source?: string;
+  destination?: string;
+  amount?: string;
+  memo?: string;
+  memoType?: string;
+};
+
+export function matchPayoutTx(
+  tx: PayoutTxRecord,
+  expected: { source: string; destination: string; amountPi: number; memo: string },
+): { ok: boolean; mismatches: string[] } {
+  const mismatches: string[] = [];
+  if (!tx.found) {
+    mismatches.push("المعاملة مش موجودة على الشبكة");
+    return { ok: false, mismatches };
+  }
+  if (tx.source !== expected.source)
+    mismatches.push("المصدر مش محفظة التطبيق");
+  if (tx.destination !== expected.destination)
+    mismatches.push("الوجهة مش محفظة الفريلانسر");
+  const amount = tx.amount === undefined ? NaN : Number(tx.amount);
+  if (!Number.isFinite(amount) || Math.abs(amount - expected.amountPi) > 1e-7)
+    mismatches.push(
+      `المبلغ على الشبكة ${tx.amount ?? "؟"} π مش ${expected.amountPi} π`,
+    );
+  if (tx.memoType !== "text" || tx.memo !== expected.memo)
+    mismatches.push("الملاحظة (memo) مش مطابقة لمعرّف الدفعة");
+  return { ok: mismatches.length === 0, mismatches };
 }
 
 export const privilegedHandlers = definePrivilegedHandlers(privileged, {
@@ -198,5 +261,68 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       throw new Error(stellarFailureDetail(e));
     }
     return { txid: submitted.hash };
+  },
+
+  async verifyPayoutTx({ txid, destination, amountPi, paymentId }) {
+    const seed = serverEnv("PI_WALLET_SEED");
+    if (!seed)
+      throw new Error(
+        "محفظة التطبيق مش مهيأة على السيرفر: المطوّر لسه محطش PI_WALLET_SEED في إعدادات أسرار السيرفر.",
+      );
+    const source = Keypair.fromSecret(seed).publicKey();
+    const horizon = new Horizon.Server(PI_HORIZON_URL);
+    let txRecord: {
+      source_account?: string;
+      memo?: string;
+      memo_type?: string;
+    };
+    try {
+      txRecord = await horizon.transactions().transaction(txid).call();
+    } catch (e) {
+      if (isHorizonNotFound(e))
+        return {
+          ok: false,
+          mismatches: ["المعاملة مش موجودة على الشبكة"],
+          tx: { found: false },
+        };
+      throw e;
+    }
+    // The payment operation carries from/to/amount; the tx record itself
+    // carries source + memo. A payout tx has exactly one native payment.
+    let op: { from?: string; to?: string; amount?: string } | null = null;
+    try {
+      const ops = await horizon.operations().forTransaction(txid).call();
+      const records = (ops as unknown as { records?: unknown[] }).records ?? [];
+      for (const r of records) {
+        const rec = r as {
+          type?: string;
+          asset_type?: string;
+          from?: string;
+          to?: string;
+          amount?: string;
+        };
+        if (rec.type === "payment" && rec.asset_type === "native") {
+          op = { from: rec.from, to: rec.to, amount: rec.amount };
+          break;
+        }
+      }
+    } catch {
+      /* operations lookup failed — the matcher below reports the gap */
+    }
+    const tx: PayoutTxRecord = {
+      found: true,
+      source: txRecord.source_account,
+      destination: op?.to,
+      amount: op?.amount,
+      memo: txRecord.memo,
+      memoType: txRecord.memo_type,
+    };
+    const { ok, mismatches } = matchPayoutTx(tx, {
+      source,
+      destination,
+      amountPi,
+      memo: paymentId,
+    });
+    return { ok, mismatches, tx };
   },
 });

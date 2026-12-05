@@ -110,4 +110,76 @@ for (const bit of ["approved=true", "tx_verified=false", "completed=false", "tx=
   }
 }
 console.log("PASS: piPaymentStateSummary names the real Pi state");
+
+// 5. On-chain payout proof (pure matcher, stubbed Horizon records — no
+// live Pi): source/destination/amount/memo must ALL match the payout.
+const { matchPayoutTx } = await import("../server/src/privileged.ts");
+const expectedTx = {
+  source: "GD5Z3JB7OX6Y43GFBAZTFDLZSTDZN7EVTOS2YY3664MPFS6BC2L2ICN5",
+  destination: "GB4ALLD22UTKMZFLI5IUPRQJAY3HAJX52H6VR2MXA7H553PVELXF5REL",
+  amountPi: 2,
+  memo: "SKAFGlXYiODz1Pgn7GA9YE75Kxep",
+};
+const goodTx = {
+  found: true,
+  source: expectedTx.source,
+  destination: expectedTx.destination,
+  amount: "2.0000000",
+  memo: "SKAFGlXYiODz1Pgn7GA9YE75Kxep",
+  memoType: "text",
+};
+const txCases = [
+  ["exact match (Horizon amount string)", goodTx, true, []],
+  ["amount as short decimal", { ...goodTx, amount: "2.0" }, true, []],
+  [
+    "tx not found",
+    { found: false },
+    false,
+    ["المعاملة مش موجودة على الشبكة"],
+  ],
+  [
+    "wrong source",
+    { ...goodTx, source: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF" },
+    false,
+    ["المصدر مش محفظة التطبيق"],
+  ],
+  [
+    "wrong destination",
+    { ...goodTx, destination: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF" },
+    false,
+    ["الوجهة مش محفظة الفريلانسر"],
+  ],
+  [
+    "wrong amount",
+    { ...goodTx, amount: "1.5000000" },
+    false,
+    ["المبلغ على الشبكة"],
+  ],
+  [
+    "wrong memo",
+    { ...goodTx, memo: "OTHERPAYMENTID1234567890" },
+    false,
+    ["الملاحظة (memo)"],
+  ],
+  [
+    "non-text memo",
+    { ...goodTx, memoType: "hash" },
+    false,
+    ["الملاحظة (memo)"],
+  ],
+];
+for (const [name, tx, wantOk, wantBits] of txCases) {
+  const res = matchPayoutTx(tx, expectedTx);
+  if (res.ok !== wantOk) {
+    console.log(`FAIL: matchPayoutTx "${name}" ok=${res.ok}, want ${wantOk}`);
+    process.exit(1);
+  }
+  for (const bit of wantBits) {
+    if (!res.mismatches.join(" ").includes(bit)) {
+      console.log(`FAIL: matchPayoutTx "${name}" mismatches missing "${bit}"`);
+      process.exit(1);
+    }
+  }
+  console.log(`PASS: matchPayoutTx "${name}"`);
+}
 console.log("ALL PAYOUT-GUARD CHECKS PASSED");

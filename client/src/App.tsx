@@ -533,6 +533,11 @@ const ar = {
   fixStuckPaymentNeedsRelogin:
     "مفيش دفعة معلّقة متسجلة في الجلسة دي — سجّل خروج ودخول تاني عشان Pi يبلّغ التطبيق بيها، وبعدها حاول تاني.",
   fixStuckPaymentStillStuck: "الدفعة المعلّقة لسه مخلصتش — جرّب تاني بعد شوية.",
+  recoverPayoutBtn: "تأكيد الدفع من الشبكة",
+  recoveringPayout: "بيتم التأكد من المعاملة على الشبكة…",
+  recoverPayoutDone: "اتأكد الدفع من الشبكة واتسجّل مكتمل.",
+  recoverPayoutDonePiStuck:
+    "الدفع اتأكد من الشبكة واتسجّل مكتمل، بس Pi مقدرش يلغي الدفعة المعلّقة — الفريلانسر ممكن يتحجب عن دفعات جديدة لحد ما تتلغي.",
   payoutPendingWallet: "أرباح مكتملة لسه في طريقها لمحفظتك",
   incompleteResolved: (r: string): string =>
     r === "completed"
@@ -992,6 +997,11 @@ const en: Dict = {
   fixStuckPaymentNeedsRelogin:
     "No stuck payment was reported in this session — sign out and back in so Pi reports it to the app, then try again.",
   fixStuckPaymentStillStuck: "The stuck payment still isn't resolved — try again in a bit.",
+  recoverPayoutBtn: "Confirm payout from the chain",
+  recoveringPayout: "Confirming the payout on the chain…",
+  recoverPayoutDone: "Payout confirmed from the chain and marked completed.",
+  recoverPayoutDonePiStuck:
+    "Payout confirmed from the chain and marked completed, but Pi could not cancel the stuck payment — the freelancer may be blocked from new payments until it is cancelled.",
   payoutPendingWallet: "Completed earnings still on their way to your wallet",
   incompleteResolved: (r: string): string =>
     r === "completed"
@@ -6881,6 +6891,25 @@ function OrderCard({
     onSuccess: invalidate,
     onError: onErr,
   });
+  // Recovery for a payout whose tx already went out on-chain but Pi's
+  // /complete keeps refusing it: confirm from the chain, cancel the
+  // stuck Pi payment, mark completed. Shown only when a tx exists.
+  const [recoverNote, setRecoverNote] = useState<string | null>(null);
+  const recoverPayout = useMutation({
+    mutationFn: async () =>
+      await api.recoverPayoutFromChain({
+        auth: authOf(needSession()),
+        orderId: order.id,
+      }),
+    onSuccess: (res) => {
+      setError(null);
+      setRecoverNote(
+        res.piCancelled ? t.recoverPayoutDone : t.recoverPayoutDonePiStuck,
+      );
+      invalidate();
+    },
+    onError: onErr,
+  });
   // The payout fails with Pi's "ongoing payment" error when the SELLER
   // (this payout's uid) still has an unfinished payment on Pi's side —
   // the retry alone can never fix that. Offer the same stuck-payment fix
@@ -7010,16 +7039,44 @@ function OrderCard({
                   order.payoutStatus === "failed" && (
                     <button
                       type="button"
-                      disabled={fixingStuck || retryPayout.isPending}
+                      disabled={
+                        fixingStuck ||
+                        retryPayout.isPending ||
+                        recoverPayout.isPending
+                      }
                       onClick={() => void fixStuckPaymentAndRetry()}
                       className="rounded-full border border-[var(--gold)] bg-[var(--gold-soft)] px-4 py-2 font-display text-xs font-black text-[var(--gold)] disabled:opacity-60"
                     >
                       {fixingStuck ? t.resolvingIncomplete : t.fixStuckPaymentBtn}
                     </button>
                   )}
+                {order.payoutStatus === "failed" && order.payoutTxid && (
+                  <button
+                    type="button"
+                    disabled={
+                      recoverPayout.isPending ||
+                      retryPayout.isPending ||
+                      fixingStuck
+                    }
+                    onClick={() => {
+                      setError(null);
+                      setRecoverNote(null);
+                      recoverPayout.mutate();
+                    }}
+                    className="rounded-full border border-[var(--gold)] bg-[var(--gold-soft)] px-4 py-2 font-display text-xs font-black text-[var(--gold)] disabled:opacity-60"
+                  >
+                    {recoverPayout.isPending
+                      ? t.recoveringPayout
+                      : t.recoverPayoutBtn}
+                  </button>
+                )}
                 <button
                   type="button"
-                  disabled={retryPayout.isPending || fixingStuck}
+                  disabled={
+                    retryPayout.isPending ||
+                    fixingStuck ||
+                    recoverPayout.isPending
+                  }
                   onClick={() => {
                     setError(null);
                     retryPayout.mutate();
@@ -7046,6 +7103,10 @@ function OrderCard({
         <p role="alert" className="mt-3 font-semibold text-[var(--danger)]">
           {error}
         </p>
+      )}
+
+      {recoverNote && (
+        <p className="mt-3 font-semibold text-emerald-300">{recoverNote}</p>
       )}
 
       {order.status === "awaiting_delivery" && (
