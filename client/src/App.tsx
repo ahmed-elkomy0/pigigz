@@ -14,6 +14,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
+import { detectNetworkMode, networkSwitchUrl } from "./network";
 import {
   formatPayoutError,
   type PayoutErrorStrings,
@@ -311,6 +312,10 @@ const ar = {
   commissionPromoNote: "أول 3 طلبات مكتملة للفريلانسر ده من غير عمولة خالص.",
   langToggle: "English",
   testnetBadge: "وضع التجربة · Testnet",
+  networkTestnet: "Testnet · تجربة",
+  networkMainnet: "Mainnet · حقيقي",
+  networkBannerTestnet: "إنت على Testnet: الشغل والطلبات والمحفظة اللي شايفها تجريبية بعملات تيست، منفصلة تماماً عن الماينيت.",
+  networkBannerMainnet: "إنت على Mainnet: الشغل والطلبات والمحفظة اللي شايفها حقيقية بـ Pi حقيقي، منفصلة تماماً عن التيستنت.",
   heroTitleA: "شغلك بالـ ",
   heroSubtitle:
     "سوق خدمات عالمي للبايونيرز: اطلب تصميم، برمجة، مونتاج، ترجمة… وادفع بـ Pi. فلوسك محفوظة في ضمان PiGigz لحد ما تستلم شغلك وتوافق عليه.",
@@ -815,6 +820,10 @@ const en: Dict = {
   commissionPromoNote: "This freelancer's first 3 completed orders are commission-free.",
   langToggle: "العربية",
   testnetBadge: "Testnet · Sandbox mode",
+  networkTestnet: "Testnet · trial",
+  networkMainnet: "Mainnet · real Pi",
+  networkBannerTestnet: "You are on Testnet: gigs, orders and wallet here use test coins, fully separated from Mainnet.",
+  networkBannerMainnet: "You are on Mainnet: gigs, orders and wallet here use real Pi, fully separated from Testnet.",
   heroTitleA: "Your work, paid in ",
   heroSubtitle:
     "A global services marketplace for Pioneers: order design, programming, video editing, translation… and pay with Pi. Your money stays in PiGigz escrow until you receive the work and approve it.",
@@ -1587,7 +1596,8 @@ const PI_SANDBOX_URL = "https://sandbox.minepi.com/mobile-app-ui/app/pigigz-bt8b
 
 // v2: sessions saved before the wallet_address scope was added are dropped,
 // so every user signs in again and grants the new scopes.
-const SESSION_KEY = "pigigz:pi-session:v2";
+const NETWORK_MODE = detectNetworkMode(typeof window === "undefined" ? "" : window.location.hostname);
+const SESSION_KEY = `pigigz:pi-session:v2:${NETWORK_MODE}`;
 const LANG_KEY = "pigigz:lang:v1";
 // Demo-first: set once the user leaves demo mode (or logs in), so a first
 // visit opens on the demo and returning users land on the real market.
@@ -2566,6 +2576,8 @@ export function App() {
   useTouchMotion();
   const [lang, setLangState] = useState<Lang>(() => {
     try {
+      const q = new URLSearchParams(window.location.search).get("lang");
+      if (q === "ar" || q === "en") return q;
       return window.localStorage.getItem(LANG_KEY) === "ar" ? "ar" : "en";
     } catch {
       return "en";
@@ -2963,11 +2975,32 @@ export function App() {
                   {t.langToggle}
                 </button>
                 <NotificationsBell demo={demo} session={session} />
-                <span className="hidden rounded-full border border-[var(--gold)] px-3 py-1 text-xs font-bold text-[var(--gold)] sm:inline">
-                  {t.testnetBadge}
-                </span>
+                <div className="flex rounded-full border border-[var(--gold)] p-0.5" role="group" aria-label="Pi network">
+                  {(["testnet", "mainnet"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={NETWORK_MODE === mode}
+                      onClick={() => {
+                        if (mode !== NETWORK_MODE) {
+                          window.location.assign(networkSwitchUrl(mode, lang));
+                        }
+                      }}
+                      className={`rounded-full px-3 py-1 text-xs font-black ${
+                        NETWORK_MODE === mode
+                          ? "bg-[var(--gold)] text-[#3b1145]"
+                          : "text-[var(--gold)]"
+                      }`}
+                    >
+                      {mode === "testnet" ? t.networkTestnet : t.networkMainnet}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
+            <p className={`mt-2 rounded-xl px-3 py-1.5 text-xs font-bold ${NETWORK_MODE === "mainnet" ? "bg-emerald-500/20 text-emerald-100" : "bg-amber-500/20 text-amber-100"}`}>
+              {NETWORK_MODE === "mainnet" ? t.networkBannerMainnet : t.networkBannerTestnet}
+            </p>
             <div className="mt-3 flex flex-wrap items-center gap-2 pb-1">
               {session ? (
                 <>
