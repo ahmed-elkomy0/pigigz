@@ -30,7 +30,7 @@ type JobRequest = ApiResponse<typeof api, "listJobRequests">["requests"][number]
 type Profile = ApiResponse<typeof api, "getFreelancerProfile">;
 type Category = Gig["category"];
 type View = "market" | "sell" | "jobs" | "orders" | "wallet";
-type Lang = "ar" | "en";
+type Lang = "ar" | "en" | "es";
 
 const CATEGORIES: { key: Category }[] = [
   { key: "design" },
@@ -1251,7 +1251,56 @@ const en: Dict = {
   demoPostJobNote: "This job request is demo preview data — it won't be posted to the real marketplace.",
 };
 
-const STR: Record<Lang, Dict> = { en, ar };
+// Spanish: main UI strings translated; anything not overridden falls back to English.
+const es: Dict = {
+  ...en,
+  cat: { design: "Diseño", code: "Programación", video: "Edición de video", translation: "Traducción", writing: "Redacción", marketing: "Marketing", other: "Otros" },
+  nav: { market: "Mercado", sell: "Publicar servicio", jobs: "Solicitudes", orders: "Pedidos", wallet: "Cartera" },
+  langToggle: "Idioma",
+  testnetBadge: "Testnet · Modo de prueba",
+  networkTestnet: "Testnet · prueba",
+  networkMainnet: "Mainnet · Pi real",
+  networkBannerTestnet: "Estás en Testnet: los servicios, pedidos y la cartera usan monedas de prueba, totalmente separados de Mainnet.",
+  networkBannerMainnet: "Estás en Mainnet: los servicios, pedidos y la cartera usan Pi real, totalmente separados de Testnet.",
+  heroTitleA: "Tu trabajo, pagado en ",
+  heroSubtitle: "Un mercado global de servicios para Pioneers: pide diseño, programación, edición de video, traducción… y paga con Pi. Tu dinero queda en garantía en PiGigz hasta que recibas el trabajo y lo apruebes.",
+  statGigs: (n) => `${n} servicios publicados`,
+  statCompleted: (n) => `${n} pedidos completados`,
+  statVolume: (v) => `Volumen ${v}`,
+  login: "Iniciar sesión con Pi",
+  loggingIn: "Abriendo inicio de sesión Pi…",
+  logout: "Cerrar sesión",
+  searchPlaceholder: "Buscar servicios…",
+  showAll: "Ver todo",
+  favorites: "Favoritos",
+  allGigs: "Todos los servicios",
+  loadingGigs: "Cargando servicios…",
+  orderNow: "Pedir ahora",
+  backToMarket: "Volver al mercado",
+  reviewsTitle: "Reseñas",
+  needLogin: "Inicia sesión con Pi primero",
+  sellTitle: "Publica tu servicio",
+  publishBtn: "Publicar",
+  myGigsTitle: (u) => `Mis servicios publicados como @${u}`,
+  ordersTitle: "Mis pedidos",
+  filterAll: "Todos los pedidos",
+  filterBuying: (u) => `Mis pedidos como cliente · @${u}`,
+  filterSelling: (u) => `Mis pedidos como freelancer · @${u}`,
+  walletTitle: "Cartera y ganancias",
+  demoTry: "Probar la demo",
+  demoExit: "Salir de la demo",
+  notifTitle: "Notificaciones",
+  chatTitle: "Chat",
+  chatSend: "Enviar",
+  jobsTitle: "Solicitudes de trabajo",
+  postJobBtn: "Publicar solicitud",
+  back: "Atrás",
+  cancelBtn: "Cancelar",
+  approveBtn: (v) => `Soy el cliente · Recibido, liberar ${v} al freelancer`,
+  deliverBtn: "Entregar",
+};
+
+const STR: Record<Lang, Dict> = { en, ar, es };
 
 /* ------------------------------------------------------------------ */
 
@@ -1436,7 +1485,7 @@ function fmtPi(n: number): string {
 }
 
 function fmtDate(iso: string, lang: Lang): string {
-  return new Date(iso).toLocaleDateString(lang === "ar" ? "ar-EG" : "en-US", {
+  return new Date(iso).toLocaleDateString(lang === "ar" ? "ar-EG" : lang === "es" ? "es-ES" : "en-US", {
     day: "numeric",
     month: "short",
     year: "numeric",
@@ -1444,7 +1493,7 @@ function fmtDate(iso: string, lang: Lang): string {
 }
 
 function fmtTime(iso: string, lang: Lang): string {
-  return new Date(iso).toLocaleTimeString(lang === "ar" ? "ar-EG" : "en-US", {
+  return new Date(iso).toLocaleTimeString(lang === "ar" ? "ar-EG" : lang === "es" ? "es-ES" : "en-US", {
     hour: "numeric",
     minute: "2-digit",
   });
@@ -2577,13 +2626,15 @@ export function App() {
   const [lang, setLangState] = useState<Lang>(() => {
     try {
       const q = new URLSearchParams(window.location.search).get("lang");
-      if (q === "ar" || q === "en") return q;
-      return window.localStorage.getItem(LANG_KEY) === "ar" ? "ar" : "en";
+      if (q === "ar" || q === "en" || q === "es") return q;
+      const saved = window.localStorage.getItem(LANG_KEY);
+      return saved === "ar" || saved === "es" ? saved : "en";
     } catch {
       return "en";
     }
   });
   const t = STR[lang];
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
   // Demo-first: a first-time visitor (no stored preference) starts in demo
   // mode, so they see the full experience before posting real work. Exiting
   // demo — or logging in — marks it seen, so returning users land on the
@@ -2947,7 +2998,7 @@ export function App() {
                   glyphLabel={(c) => t.catImgAlt(t.cat[c])}
                 />
                 <p className="font-display text-xl font-black tracking-tight sm:text-2xl">
-                  PiGigz <span className="text-[var(--gold)]">· باي جيجز</span>
+                  {lang === "ar" ? "باي جيجز" : "PiGigz"}
                 </p>
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -2966,14 +3017,58 @@ export function App() {
                 >
                   {demo ? t.demoExit : t.demoTry}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setLang(lang === "ar" ? "en" : "ar")}
-                  aria-label={lang === "ar" ? "Switch to English" : "التبديل إلى العربية"}
-                  className="rounded-full bg-[var(--gold)] px-4 py-1.5 font-display text-sm font-black text-[#3b1145]"
-                >
-                  {t.langToggle}
-                </button>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setLangMenuOpen((v) => !v)}
+                    aria-haspopup="menu"
+                    aria-expanded={langMenuOpen}
+                    aria-label={lang === "ar" ? "اللغة" : lang === "es" ? "Idioma" : "Language"}
+                    className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--gold)] text-lg leading-none text-[#3b1145]"
+                  >
+                    ⚙️
+                  </button>
+                  {langMenuOpen && (
+                    <>
+                    <button
+                      type="button"
+                      aria-hidden="true"
+                      tabIndex={-1}
+                      onClick={() => setLangMenuOpen(false)}
+                      className="fixed inset-0 z-40 cursor-default"
+                    />
+                    <div
+                      role="menu"
+                      className="absolute end-0 top-full z-50 mt-2 w-44 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl bg-white shadow-xl ring-1 ring-black/10"
+                    >
+                      {(
+                        [
+                          { code: "en", label: "English" },
+                          { code: "ar", label: "العربية" },
+                          { code: "es", label: "Español" },
+                        ] as { code: Lang; label: string }[]
+                      ).map((o) => (
+                        <button
+                          key={o.code}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={lang === o.code}
+                          onClick={() => {
+                            setLang(o.code);
+                            setLangMenuOpen(false);
+                          }}
+                          className={`flex w-full items-center justify-between px-4 py-2.5 text-start text-sm font-bold ${
+                            lang === o.code ? "bg-[var(--gold)] text-[#3b1145]" : "text-[#3b1145]"
+                          }`}
+                        >
+                          <span>{o.label}</span>
+                          {lang === o.code && <span aria-hidden="true">✓</span>}
+                        </button>
+                      ))}
+                    </div>
+                    </>
+                  )}
+                </div>
                 <NotificationsBell demo={demo} session={session} />
               </div>
             </div>
