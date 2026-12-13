@@ -2975,28 +2975,32 @@ export function App() {
                   {t.langToggle}
                 </button>
                 <NotificationsBell demo={demo} session={session} />
-                <div className="flex rounded-full border border-[var(--gold)] p-0.5" role="group" aria-label="Pi network">
-                  {(["testnet", "mainnet"] as const).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      aria-pressed={NETWORK_MODE === mode}
-                      onClick={() => {
-                        if (mode !== NETWORK_MODE) {
-                          window.location.assign(networkSwitchUrl(mode, lang));
-                        }
-                      }}
-                      className={`rounded-full px-3 py-1 text-xs font-black ${
-                        NETWORK_MODE === mode
-                          ? "bg-[var(--gold)] text-[#3b1145]"
-                          : "text-[var(--gold)]"
-                      }`}
-                    >
-                      {mode === "testnet" ? t.networkTestnet : t.networkMainnet}
-                    </button>
-                  ))}
-                </div>
               </div>
+            </div>
+            <div
+              className="mt-2 flex w-full min-w-0 rounded-full border border-[var(--gold)] p-0.5"
+              role="group"
+              aria-label="Pi network"
+            >
+              {(["testnet", "mainnet"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={NETWORK_MODE === mode}
+                  onClick={() => {
+                    if (mode !== NETWORK_MODE) {
+                      window.location.assign(networkSwitchUrl(mode, lang));
+                    }
+                  }}
+                  className={`min-w-0 flex-1 whitespace-nowrap rounded-full px-2 py-1.5 text-center text-xs font-black ${
+                    NETWORK_MODE === mode
+                      ? "bg-[var(--gold)] text-[#3b1145]"
+                      : "text-[var(--gold)]"
+                  }`}
+                >
+                  {mode === "testnet" ? t.networkTestnet : t.networkMainnet}
+                </button>
+              ))}
             </div>
             <p className={`mt-2 rounded-xl px-3 py-1.5 text-xs font-bold ${NETWORK_MODE === "mainnet" ? "bg-emerald-500/20 text-emerald-100" : "bg-amber-500/20 text-amber-100"}`}>
               {NETWORK_MODE === "mainnet" ? t.networkBannerMainnet : t.networkBannerTestnet}
