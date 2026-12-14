@@ -20,9 +20,7 @@
     "react-dom": "19.2.5",
     "recharts": "2.15.3",
     "zod": "4.4.3",
-    "@heroui/react": "3.2.9",
-    "@heroui/styles": "3.2.9",
-    "tw-animate-css": "latest"
+    "@heroui/styles": "3.2.9"
   },
   "devDependencies": {
     "@types/bun": "1.4.2",
