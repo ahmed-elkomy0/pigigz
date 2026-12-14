@@ -104,7 +104,7 @@ const CAT_GLYPH: Record<Category, ReactNode> = {
 };
 
 /* Code-drawn glass visual for a category (replaces the old category
-   photos): a glass tile glowing in the category colour with a clear
+   photos): a glass tile tinted in the category colour with a clear
    symbol, in the same glass 3D language as the rest of the app. */
 function CatTile({
   category,
@@ -129,7 +129,7 @@ function CatTile({
       aria-label={t.catImgAlt(t.cat[category])}
       className={`relative flex items-center justify-center overflow-hidden ${className}`}
       style={{
-        background: `linear-gradient(150deg, rgba(255,255,255,.24), rgba(255,255,255,.08)), radial-gradient(90% 90% at 85% 0%, ${color}59 0%, transparent 60%), radial-gradient(90% 90% at 5% 100%, ${color}4d 0%, transparent 55%), linear-gradient(160deg, #22104a, #3a1160 55%, #101a3d)`,
+        background: `radial-gradient(90% 90% at 85% 0%, ${color}33 0%, transparent 60%), linear-gradient(160deg, #22104a, #3a1160 55%, #101a3d)`,
       }}
     >
       <span aria-hidden="true" className="absolute inset-x-0 top-0 h-px bg-white/55" />
@@ -215,7 +215,7 @@ function MorphLogo({
   const { current, prev } = morph;
   const renderShape = (step: LogoMorphStep) => {
     if (step === "logo") {
-      return <img src={logoImg} alt={alt} className="h-full w-full object-cover" />;
+      return <img src={logoImg} alt={alt} width={96} height={96} decoding="async" className="h-full w-full object-cover" />;
     }
     const color = CAT_DOT[step];
     return (
@@ -224,7 +224,7 @@ function MorphLogo({
         aria-label={glyphLabel(step)}
         className="relative flex h-full w-full items-center justify-center"
         style={{
-          background: `linear-gradient(150deg, rgba(255,255,255,.24), rgba(255,255,255,.08)), radial-gradient(90% 90% at 85% 0%, ${color}59 0%, transparent 60%), radial-gradient(90% 90% at 5% 100%, ${color}4d 0%, transparent 55%), linear-gradient(160deg, #22104a, #3a1160 55%, #101a3d)`,
+          background: `radial-gradient(90% 90% at 85% 0%, ${color}33 0%, transparent 60%), linear-gradient(160deg, #22104a, #3a1160 55%, #101a3d)`,
         }}
       >
         <span aria-hidden="true" className="absolute inset-x-0 top-0 h-px bg-white/55" />
@@ -766,7 +766,7 @@ const ar = {
     "احفظ عنوان محفظتك من تبويب المحفظة الأول عشان تقدر تسلّم — من غيره الدفعة مش هتوصلك.",
   cityLabel: "مدينتك",
   cityNone: "مش محددة",
-  cityInProfile: (city: string) => `📍 ${city}`,
+  cityInProfile: (city: string) => city,
   saveProfile: "احفظ البروفايل",
   profileSaved: "اتحفظت بيانات البروفايل.",
   /* Demo preview mode */
@@ -1272,7 +1272,7 @@ const en: Dict = {
     "Save your wallet address in the Wallet tab first so you can deliver — without it the payout can't reach you.",
   cityLabel: "Your city",
   cityNone: "Not set",
-  cityInProfile: (city: string) => `📍 ${city}`,
+  cityInProfile: (city: string) => city,
   saveProfile: "Save profile",
   profileSaved: "Profile saved.",
   /* Demo preview mode */
@@ -1305,6 +1305,10 @@ const es: Dict = {
   statGigs: (n) => `${n} servicios publicados`,
   statCompleted: (n) => `${n} pedidos completados`,
   statVolume: (v) => `Volumen ${v}`,
+  demoBannerTitle: "Modo demo · Datos de ejemplo, solo para previsualizar",
+  demoBannerText:
+    "Todos los servicios, freelancers, pedidos y números aquí son datos de ejemplo: nada se guarda en el mercado real ni lo afecta. Sal cuando quieras para volver al mercado real tal como está.",
+  demoNote: "Datos de ejemplo (demo)",
   login: "Iniciar sesión con Pi",
   loggingIn: "Abriendo inicio de sesión Pi…",
   logout: "Cerrar sesión",
@@ -1520,7 +1524,7 @@ function FavHeartBtn({
         e.stopPropagation();
         onToggle();
       }}
-      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[rgba(255,255,255,.45)] bg-[rgba(10,4,36,.45)] text-[22px] leading-none shadow-md backdrop-blur-sm ${className}`}
+      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[rgba(255,255,255,.45)] bg-[rgba(10,4,36,.45)] text-[22px] leading-none shadow-md backdrop-blur-sm ${className}`}
     >
       <span aria-hidden="true" className={saved ? "text-[var(--gold)]" : "text-white"}>
         {saved ? "♥" : "♡"}
@@ -2097,7 +2101,7 @@ function PaymentSheet({
                 <span
                   className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full font-display text-sm font-black ${
                     i < step
-                      ? "bg-[var(--success)] text-white"
+                      ? "bg-[var(--success)] text-[#052e1b]"
                       : i === step
                         ? "step-pop bg-[var(--gold)] text-[#3b1145]"
                         : "bg-[var(--surface-alt)] text-[var(--dim)]"
@@ -2111,7 +2115,7 @@ function PaymentSheet({
           </ol>
         ) : (
           <div className="mt-6 text-center">
-            <p className="step-pop mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-[var(--success)] font-display text-3xl font-black text-white">
+            <p className="step-pop mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-[var(--success)] font-display text-3xl font-black text-[#052e1b]">
               ✓
             </p>
             <p className="mt-3 font-display text-xl font-black">{t.paySuccess}</p>
@@ -2151,24 +2155,24 @@ function PaymentSheet({
 
 // ---- Glass 3D look (style only) -------------------------------------------
 // Idea-3 glass: ONE dark theme in both light and dark modes — deep plum
-// gradient with gold/teal/violet glows, white glass cards, white text.
+// gradient with restrained gold/teal/violet tints, glass cards, white text.
 // Backdrop blur is used sparingly with solid fallbacks where it is
 // unsupported. The tilt is pointer-driven only (fine pointers, no reduced
 // motion); touch phones and Pi Browser get the scroll/tap motion instead.
 const GLASS_CSS = `
 .pg-root{
   background:
-    radial-gradient(620px 420px at 86% 10%, rgba(255,170,60,.48), transparent 70%),
-    radial-gradient(680px 480px at 8% 88%, rgba(0,196,176,.34), transparent 70%),
-    radial-gradient(760px 560px at 52% 46%, rgba(146,84,255,.34), transparent 70%),
+    radial-gradient(620px 420px at 86% 10%, rgba(255,170,60,.16), transparent 70%),
+    radial-gradient(680px 480px at 8% 88%, rgba(0,196,176,.10), transparent 70%),
+    radial-gradient(760px 560px at 52% 46%, rgba(146,84,255,.18), transparent 70%),
     linear-gradient(160deg,#22104a 0%,#3a1160 48%,#101a3d 100%);
 }
 @media (max-width:640px){
   .pg-root{
     background:
-      radial-gradient(620px 420px at 86% 10%, rgba(255,170,60,.58), transparent 70%),
-      radial-gradient(680px 480px at 8% 88%, rgba(0,196,176,.44), transparent 70%),
-      radial-gradient(760px 560px at 52% 46%, rgba(146,84,255,.42), transparent 70%),
+      radial-gradient(620px 420px at 86% 10%, rgba(255,170,60,.16), transparent 70%),
+      radial-gradient(680px 480px at 8% 88%, rgba(0,196,176,.10), transparent 70%),
+      radial-gradient(760px 560px at 52% 46%, rgba(146,84,255,.18), transparent 70%),
       linear-gradient(160deg,#22104a 0%,#3a1160 48%,#101a3d 100%);
   }
 }
@@ -2180,22 +2184,22 @@ const GLASS_CSS = `
      on every hero animation frame (shine sweep, float, logo morph flip),
      which is what made the first page feel heavy on older laptops. */
   border-bottom:1px solid rgba(255,255,255,.18);
-  box-shadow:0 12px 32px rgba(8,4,36,.42);
+  box-shadow:0 4px 16px rgba(8,4,36,.28);
 }
 .pg-glass{
-  background:linear-gradient(150deg,rgba(255,255,255,.24),rgba(255,255,255,.08));
-  -webkit-backdrop-filter:blur(15px) saturate(1.45);
-  backdrop-filter:blur(15px) saturate(1.45);
+  background:linear-gradient(150deg,rgba(255,255,255,.14),rgba(255,255,255,.05));
+  -webkit-backdrop-filter:blur(10px) saturate(1.15);
+  backdrop-filter:blur(10px) saturate(1.15);
   border-color:rgba(255,255,255,.38);
   border-radius:20px;
-  box-shadow:0 26px 54px rgba(8,4,36,.42),inset 0 1px 0 rgba(255,255,255,.55);
+  box-shadow:0 6px 20px rgba(8,4,36,.28),inset 0 1px 0 rgba(255,255,255,.25);
   color:#fff;
 }
 .pg-glass-soft{
-  background:linear-gradient(150deg,rgba(255,255,255,.16),rgba(255,255,255,.06));
-  -webkit-backdrop-filter:blur(10px) saturate(1.35);
-  backdrop-filter:blur(10px) saturate(1.35);
-  box-shadow:0 12px 30px rgba(8,4,36,.32),inset 0 1px 0 rgba(255,255,255,.35);
+  background:linear-gradient(150deg,rgba(255,255,255,.10),rgba(255,255,255,.04));
+  -webkit-backdrop-filter:blur(8px) saturate(1.1);
+  backdrop-filter:blur(8px) saturate(1.1);
+  box-shadow:0 4px 16px rgba(8,4,36,.24),inset 0 1px 0 rgba(255,255,255,.2);
   color:#fff;
 }
 /* Overlay panels (notifications): the same frosted glass as .pg-glass
@@ -2210,7 +2214,7 @@ const GLASS_CSS = `
   backdrop-filter:blur(10px) saturate(1.3);
   border:1px solid rgba(255,255,255,.38);
   border-radius:20px;
-  box-shadow:0 26px 54px rgba(8,4,36,.55),inset 0 1px 0 rgba(255,255,255,.35);
+  box-shadow:0 10px 28px rgba(8,4,36,.4),inset 0 1px 0 rgba(255,255,255,.2);
   color:#fff;
 }
 /* Repeated gig cards: the same glass look (translucent gradient, border,
@@ -2220,10 +2224,10 @@ const GLASS_CSS = `
    laptops. The gradient is translucent so the backdrop still shows
    through; hero / wallet / nav keep the full frosted glass. */
 .pg-glass-card{
-  background:linear-gradient(150deg,rgba(255,255,255,.24),rgba(255,255,255,.08));
+  background:linear-gradient(150deg,rgba(255,255,255,.14),rgba(255,255,255,.05));
   border-color:rgba(255,255,255,.38);
   border-radius:20px;
-  box-shadow:0 26px 54px rgba(8,4,36,.42),inset 0 1px 0 rgba(255,255,255,.55);
+  box-shadow:0 6px 20px rgba(8,4,36,.28),inset 0 1px 0 rgba(255,255,255,.25);
   color:#fff;
 }
 /* Hero glass: same frosted look as .pg-glass but NO backdrop-filter.
@@ -2234,10 +2238,10 @@ const GLASS_CSS = `
    older laptops. The gradient is translucent so the backdrop still
    shows through. */
 .pg-hero-glass{
-  background:linear-gradient(150deg,rgba(255,255,255,.24),rgba(255,255,255,.08));
+  background:linear-gradient(150deg,rgba(255,255,255,.14),rgba(255,255,255,.05));
   border-color:rgba(255,255,255,.38);
   border-radius:20px;
-  box-shadow:0 26px 54px rgba(8,4,36,.42),inset 0 1px 0 rgba(255,255,255,.55);
+  box-shadow:0 6px 20px rgba(8,4,36,.28),inset 0 1px 0 rgba(255,255,255,.25);
   color:#fff;
 }
 /* The suggestions ball: a perfect glossy circle (water drop). The radius
@@ -2253,13 +2257,12 @@ const GLASS_CSS = `
   right:12px;
   border-radius:50%;
   background:
-    radial-gradient(120% 95% at 28% 16%, rgba(255,255,255,.6), rgba(255,255,255,.14) 42%, rgba(255,255,255,.02) 68%),
-    radial-gradient(95% 95% at 80% 90%, rgba(255,217,104,.3), transparent 55%),
-    linear-gradient(150deg, rgba(255,255,255,.26), rgba(255,255,255,.07));
+    radial-gradient(120% 95% at 28% 16%, rgba(255,255,255,.35), rgba(255,255,255,.10) 42%, rgba(255,255,255,.02) 68%),
+    linear-gradient(150deg, rgba(255,255,255,.16), rgba(255,255,255,.05));
   -webkit-backdrop-filter:blur(14px) saturate(1.5);
   backdrop-filter:blur(14px) saturate(1.5);
   border:1px solid rgba(255,255,255,.55);
-  box-shadow:0 14px 30px rgba(8,4,36,.5), inset 0 2px 6px rgba(255,255,255,.5), inset 0 -6px 12px rgba(58,17,96,.35);
+  box-shadow:0 6px 18px rgba(8,4,36,.4), inset 0 1px 3px rgba(255,255,255,.3);
   color:#fff;
 }
 /* The shaking face: the whole ball trembles briefly while it shows. */
@@ -2289,12 +2292,11 @@ const GLASS_CSS = `
 .pg-reveal.pg-in{transform:perspective(900px) rotateX(0deg) translateY(0);opacity:1;}
 .pg-tilt.pg-pressed{transition-duration:.12s;transform:perspective(900px) scale(.97);}
 .pg-hero{position:relative;overflow:hidden;}
-.pg-hero::after{content:"";position:absolute;inset:-40% -30%;pointer-events:none;background:linear-gradient(105deg,transparent 42%,rgba(255,255,255,.14) 50%,transparent 58%);transform:translateX(-70%);animation:pg-shine 8s ease-in-out infinite;}
+
 @keyframes pg-shine{0%,55%{transform:translateX(-70%);}85%,100%{transform:translateX(70%);}}
 @media (prefers-reduced-motion: reduce){
   .pg-reveal{transform:none;opacity:1;transition:none;}
   .pg-tilt.pg-pressed{transform:none;}
-  .pg-hero::after{animation:none;display:none;}
 }
 /* Idea-3 depth: the hero visual sits in a tilted 3D world; the wallet
    card and the category chips float on their own perspective layers. */
@@ -2678,9 +2680,9 @@ function NotificationsBell({ demo, session }: { demo: boolean; session: PiSessio
         onClick={() => setOpen((v) => !v)}
         aria-label={t.notifTitle}
         aria-expanded={open}
-        className="relative rounded-full bg-[var(--gold)] px-3.5 py-1.5 font-display text-sm font-black text-[#3b1145]"
+        className="relative flex h-11 w-11 items-center justify-center rounded-full bg-[var(--gold)] text-[#3b1145]"
       >
-        🔔
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-6 w-6" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></svg>
         {unread > 0 && (
           <span className="absolute -top-1.5 -end-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-red-600 px-1 text-[11px] font-black text-white">
             {unread > 9 ? "9+" : unread}
@@ -3182,9 +3184,9 @@ export function App() {
                     aria-haspopup="menu"
                     aria-expanded={langMenuOpen}
                     aria-label={lang === "ar" ? "اللغة" : lang === "es" ? "Idioma" : "Language"}
-                    className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--gold)] text-lg leading-none text-[#3b1145]"
+                    className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--gold)] text-[#3b1145]"
                   >
-                    ⚙️
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-6 w-6" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
                   </button>
                   {langMenuOpen && (
                     <>
@@ -3671,7 +3673,7 @@ function GigRow({
           type="button"
           aria-label={t.rowPrev}
           onClick={() => scrollBy(-1)}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[rgba(255,255,255,.35)] bg-[rgba(255,255,255,.12)] text-lg font-black text-white"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[rgba(255,255,255,.35)] bg-[rgba(255,255,255,.12)] text-lg font-black text-white"
         >
           {rtl ? "›" : "‹"}
         </button>
@@ -3679,7 +3681,7 @@ function GigRow({
           type="button"
           aria-label={t.rowNext}
           onClick={() => scrollBy(1)}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[rgba(255,255,255,.35)] bg-[rgba(255,255,255,.12)] text-lg font-black text-white"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[rgba(255,255,255,.35)] bg-[rgba(255,255,255,.12)] text-lg font-black text-white"
         >
           {rtl ? "‹" : "›"}
         </button>
@@ -3821,7 +3823,7 @@ function Market({
               type="button"
               aria-pressed={active}
               onClick={() => setCategory(active ? null : c.key)}
-              className={`pg-glass-soft pg-chip3d overflow-hidden rounded-[var(--radius)] border-2 text-center backdrop-blur-[10px] transition ${
+              className={`pg-glass-soft pg-chip3d overflow-hidden rounded-[var(--radius)] border text-center transition ${
                 active ? "border-[var(--gold)] shadow-md" : "border-[rgba(255,255,255,.35)]"
               }`}
             >
@@ -5362,6 +5364,10 @@ function ImageUploadField({
           <img
             src={value}
             alt=""
+            width={800}
+            height={450}
+            loading="lazy"
+            decoding="async"
             className="h-40 w-full rounded-xl border border-[var(--border)] object-cover"
           />
           <div className="mt-2 flex gap-2">
@@ -5445,7 +5451,7 @@ function GigCard({
   return (
     <article
       onClick={() => onOpen(gig.id)}
-      className={`pg-glass-card pg-tilt relative cursor-pointer overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] shadow-sm ${
+      className={`pg-glass-card pg-tilt relative cursor-pointer overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] ${
         gig.status === "paused" ? "opacity-70" : ""
       }`}
     >
@@ -5453,7 +5459,10 @@ function GigCard({
         <img
           src={gig.coverImage}
           alt={gig.title}
+          width={640}
+          height={360}
           loading="lazy"
+          decoding="async"
           className="h-36 w-full object-cover"
         />
       ) : (
@@ -5707,6 +5716,9 @@ function GigDetail({
           <img
             src={gig.coverImage}
             alt={gig.title}
+            width={960}
+            height={540}
+            decoding="async"
             className="h-48 w-full object-cover sm:h-64"
           />
         ) : (
@@ -6180,7 +6192,7 @@ function SellPanel({
                     type="button"
                     aria-pressed={category === c.key}
                     onClick={() => setCategory(c.key)}
-                    className={`overflow-hidden rounded-xl border-2 bg-[rgba(255,255,255,.16)] backdrop-blur-[10px] ${
+                    className={`overflow-hidden rounded-xl border bg-[rgba(255,255,255,.10)] ${
                       category === c.key ? "border-[var(--gold)]" : "border-[rgba(255,255,255,.35)]"
                     }`}
                   >
@@ -6350,7 +6362,7 @@ function SellPanel({
                         }}
                         className={`rounded-full border px-4 py-2 font-display text-sm font-bold disabled:opacity-60 ${
                           confirmDeleteId === g.id
-                            ? "border-[var(--danger)] bg-[var(--danger)] text-white"
+                            ? "border-[var(--danger)] bg-[var(--danger)] text-[#3b1145]"
                             : "border-[var(--danger)] text-[var(--danger)]"
                         }`}
                       >
@@ -6932,7 +6944,7 @@ function JobRequestCard({
                   <button
                     type="submit"
                     disabled={createOffer.isPending}
-                    className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-white disabled:opacity-60"
+                    className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-[#3b1145] disabled:opacity-60"
                   >
                     {t.sendOfferBtn}
                   </button>
@@ -7095,7 +7107,7 @@ function OrderChat({ order, session }: { order: Order; session: PiSession }) {
         onClick={() => setOpen((v) => !v)}
         className="rounded-full border border-[var(--border)] px-4 py-2 font-display text-sm font-bold"
       >
-        💬 {t.chatToggle(order.messageCount)}
+        {t.chatToggle(order.messageCount)}
       </button>
       {open && (
         <div className="mt-3">
@@ -7569,7 +7581,7 @@ function OrderCard({
                     setError(null);
                     deliver.mutate();
                   }}
-                  className="rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-bold text-white disabled:opacity-60"
+                  className="rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-bold text-[#3b1145] disabled:opacity-60"
                 >
                   {t.confirmDelivery}
                 </button>
@@ -7623,7 +7635,7 @@ function OrderCard({
                 setError(null);
                 approve.mutate();
               }}
-              className="rounded-full bg-[var(--success)] px-6 py-3 font-display text-base font-bold text-white disabled:opacity-60"
+              className="rounded-full bg-[var(--success)] px-6 py-3 font-display text-base font-bold text-[#052e1b] disabled:opacity-60"
             >
               {t.approveBtn(fmtPi(order.sellerNetPi))}
             </button>
@@ -8210,7 +8222,10 @@ function FreelancerProfile({
                       <img
                         src={item.imageUrl}
                         alt={item.title}
+                        width={800}
+                        height={450}
                         loading="lazy"
+                        decoding="async"
                         className="mb-3 h-40 w-full rounded-xl object-cover"
                       />
                     ) : item.category ? (
@@ -8548,7 +8563,7 @@ function PortfolioEditForm({
         <button
           type="submit"
           disabled={save.isPending}
-          className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-white disabled:opacity-60"
+          className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-[#3b1145] disabled:opacity-60"
         >
           {t.saveWork}
         </button>
@@ -8686,7 +8701,7 @@ function PortfolioAddForm({ session, piUid }: { session: PiSession; piUid: strin
       <button
         type="submit"
         disabled={add.isPending}
-        className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-white disabled:opacity-60"
+        className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-[#3b1145] disabled:opacity-60"
       >
         {t.addWorkBtn}
       </button>
@@ -9994,7 +10009,7 @@ function DemoMode({ onExit }: { onExit: () => void }) {
 
   return (
     <div>
-      <div className="sticky top-2 z-40 mt-4 rounded-[var(--radius)] border-2 border-[var(--gold)] bg-[var(--surface-alt)] px-4 py-3 shadow-md">
+      <div className="sticky top-2 z-40 mt-4 rounded-[var(--radius)] border border-[var(--gold)] bg-[var(--surface-alt)] px-4 py-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="min-w-0 flex-1">
             <p className="font-display text-base font-black text-[var(--gold)]">
@@ -10729,7 +10744,7 @@ function DemoMarket({
               type="button"
               aria-pressed={active}
               onClick={() => setCategory(active ? null : c.key)}
-              className={`pg-glass-soft pg-chip3d overflow-hidden rounded-[var(--radius)] border-2 text-center backdrop-blur-[10px] transition ${
+              className={`pg-glass-soft pg-chip3d overflow-hidden rounded-[var(--radius)] border text-center transition ${
                 active ? "border-[var(--gold)] shadow-md" : "border-[rgba(255,255,255,.35)]"
               }`}
             >
@@ -10951,6 +10966,9 @@ function DemoGigDetail({
           <img
             src={gig.coverImage}
             alt={shape.title}
+            width={960}
+            height={540}
+            decoding="async"
             className="h-48 w-full object-cover sm:h-64"
           />
         ) : (
@@ -11226,7 +11244,7 @@ function DemoPortfolioForm({
       <div className="flex gap-2">
         <button
           type="submit"
-          className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-white"
+          className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-[#3b1145]"
         >
           {initial ? t.saveWork : t.addWorkBtn}
         </button>
@@ -11400,7 +11418,10 @@ function DemoProfile({
                   <img
                     src={item.imageUrl}
                     alt={tx(item.title, lang)}
+                    width={800}
+                    height={450}
                     loading="lazy"
+                    decoding="async"
                     className="mb-3 h-40 w-full rounded-xl object-cover"
                   />
                 ) : item.category ? (
@@ -11626,7 +11647,7 @@ function DemoJobs({
                     type="button"
                     aria-pressed={category === c.key}
                     onClick={() => setCategory(c.key)}
-                    className={`overflow-hidden rounded-xl border-2 bg-[rgba(255,255,255,.16)] backdrop-blur-[10px] ${
+                    className={`overflow-hidden rounded-xl border bg-[rgba(255,255,255,.10)] ${
                       category === c.key ? "border-[var(--gold)]" : "border-[rgba(255,255,255,.35)]"
                     }`}
                   >
@@ -12120,7 +12141,7 @@ function DemoChat({
         onClick={() => setOpen((v) => !v)}
         className="rounded-full border border-[var(--border)] px-4 py-2 font-display text-sm font-bold"
       >
-        💬 {t.chatToggle(order.messages.length)}
+        {t.chatToggle(order.messages.length)}
       </button>
       {open && (
         <div className="mt-3">
@@ -12329,7 +12350,7 @@ function DemoOrderCard({
                       deliveredAt: now(),
                     })
                   }
-                  className="rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-bold text-white disabled:opacity-60"
+                  className="rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-bold text-[#3b1145] disabled:opacity-60"
                 >
                   {t.confirmDelivery}
                 </button>
@@ -12377,7 +12398,7 @@ function DemoOrderCard({
               onClick={() =>
                 updateOrder(order.id, { status: "completed", completedAt: now() })
               }
-              className="rounded-full bg-[var(--success)] px-6 py-3 font-display text-base font-bold text-white"
+              className="rounded-full bg-[var(--success)] px-6 py-3 font-display text-base font-bold text-[#052e1b]"
             >
               {t.approveBtn(fmtPi(order.sellerNetPi))}
             </button>

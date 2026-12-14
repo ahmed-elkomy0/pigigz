@@ -29,13 +29,13 @@
   --surface: rgba(255,255,255,.12);
   --surface-alt: rgba(255,255,255,.07);
   --text: #ffffff;
-  --dim: rgba(255,255,255,.72);
-  --border: rgba(255,255,255,.38);
+  --dim: rgba(255,255,255,.86);
+  --border: rgba(255,255,255,.55);
   --accent: #f2a900;
   --gold: #ffd968;
   --gold-soft: rgba(255,217,104,.16);
-  --success: #3ecf8e;
-  --danger: #ff8a7a;
+  --success: #5eeaa0;
+  --danger: #ffa08f;
   --radius: 20px;
   --space-surface: var(--surface);
   --space-surface-alt: var(--surface-alt);
@@ -52,10 +52,10 @@ body {
   font-family: var(--font-display);
 }
 
-/* Phone tap targets: at least 36px tall. */
+/* Phone tap targets: at least 44px tall. */
 @layer base {
-  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
-    min-height: 2.25rem;
+  button, [role="button"], select, summary, textarea, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.75rem;
   }
 }
 
@@ -93,3 +93,9 @@ body {
   .step-pop { animation: none; }
 }
 
+
+/* Visible keyboard focus everywhere (gold ring on the purple ground). */
+:focus-visible {
+  outline: 3px solid var(--gold);
+  outline-offset: 2px;
+}
