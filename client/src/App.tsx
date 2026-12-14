@@ -579,6 +579,25 @@ const ar = {
     bad_memo: "الملاحظة (memo) مش مطابقة لمعرّف الدفعة",
   },
   payoutPendingWallet: "أرباح مكتملة لسه في طريقها لمحفظتك",
+  receiptTitle: "إيصال الدفع",
+  receiptEscrow: "دفع العميل في الضمان",
+  receiptPayout: "تحرير الضمان للفريلانسر",
+  receiptAmount: "المبلغ",
+  receiptTime: "الوقت",
+  receiptStatus: "الحالة",
+  receiptTxid: "رقم المعاملة على الشبكة (txid)",
+  receiptNoTxid: "مفيش معاملة على الشبكة (محاكاة / لسه ما اتبعتتش)",
+  paymentStatus: {
+    simulated: "محاكاة · محجوز في الضمان",
+    pending: "معلّقة",
+    approved: "اتعتمدت · بتتأكد",
+    completed: "اكتملت · محجوز في الضمان",
+    failed: "فشلت",
+    cancelled: "اتلغت",
+  } as Record<string, string>,
+  walletHistoryTitle: "سجل المدفوعات والإيصالات",
+  walletHistoryEmpty: "لسه مفيش مدفوعات — أول ما تدفع في الضمان أو يتحرّر لك مبلغ هيظهر هنا بإيصاله.",
+  historyOrder: (id: number) => `طلب #${id}`,
   incompleteResolved: (r: string): string =>
     r === "completed"
       ? "الدفعة المعلّقة القديمة اكتملت واتسجّلت بنجاح."
@@ -1078,6 +1097,25 @@ const en: Dict = {
     bad_memo: "The memo doesn't match the payout id",
   },
   payoutPendingWallet: "Completed earnings still on their way to your wallet",
+  receiptTitle: "Payment receipt",
+  receiptEscrow: "Client payment into escrow",
+  receiptPayout: "Escrow release to freelancer",
+  receiptAmount: "Amount",
+  receiptTime: "Time",
+  receiptStatus: "Status",
+  receiptTxid: "Blockchain transaction ID (txid)",
+  receiptNoTxid: "No on-chain transaction (simulation / not sent yet)",
+  paymentStatus: {
+    simulated: "Simulated · held in escrow",
+    pending: "Pending",
+    approved: "Approved · confirming",
+    completed: "Completed · held in escrow",
+    failed: "Failed",
+    cancelled: "Cancelled",
+  },
+  walletHistoryTitle: "Payment history & receipts",
+  walletHistoryEmpty: "No payments yet — escrow payments you make and payouts released to you will appear here with their receipts.",
+  historyOrder: (id: number) => `Order #${id}`,
   incompleteResolved: (r: string): string =>
     r === "completed"
       ? "Your old incomplete payment was completed and recorded."
@@ -1298,6 +1336,17 @@ const es: Dict = {
   cancelBtn: "Cancelar",
   approveBtn: (v) => `Soy el cliente · Recibido, liberar ${v} al freelancer`,
   deliverBtn: "Entregar",
+  receiptTitle: "Recibo de pago",
+  receiptEscrow: "Pago del cliente en garantía",
+  receiptPayout: "Liberación de la garantía al freelancer",
+  receiptAmount: "Importe",
+  receiptTime: "Hora",
+  receiptStatus: "Estado",
+  receiptTxid: "ID de transacción en la cadena (txid)",
+  receiptNoTxid: "Sin transacción en la cadena (simulación / aún no enviada)",
+  walletHistoryTitle: "Historial de pagos y recibos",
+  walletHistoryEmpty: "Aún no hay pagos: tus pagos en garantía y los liberados a tu favor aparecerán aquí con su recibo.",
+  historyOrder: (id: number) => `Pedido #${id}`,
 };
 
 const STR: Record<Lang, Dict> = { en, ar, es };
@@ -1497,6 +1546,115 @@ function fmtTime(iso: string, lang: Lang): string {
     hour: "numeric",
     minute: "2-digit",
   });
+}
+
+
+function fmtDateTime(iso: string, lang: Lang): string {
+  return `${fmtDate(iso, lang)} · ${fmtTime(iso, lang)}`;
+}
+
+/* Payment receipt: one block per money movement (escrow payment in,
+ * escrow release/payout out) with amount, time, status and the on-chain
+ * txid. Long txids wrap (break-all) so nothing overflows a phone screen. */
+type ReceiptEntry = {
+  kind: "escrow" | "payout";
+  amountPi: number;
+  statusLabel: string;
+  txid: string | null;
+  at: string | null;
+};
+
+function ReceiptRows({ entries, signed = false }: { entries: ReceiptEntry[]; signed?: boolean }) {
+  const { t, lang } = useI18n();
+  return (
+    <div className="space-y-3">
+      {entries.map((e) => (
+        <div
+          key={e.kind}
+          className="min-w-0 rounded-xl border border-[var(--border)] bg-[var(--surface-alt)] px-3.5 py-3 text-sm"
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <strong className="min-w-0 font-display">
+              {e.kind === "escrow" ? t.receiptEscrow : t.receiptPayout}
+            </strong>
+            <strong className="shrink-0 font-display text-base">
+              {signed ? (e.kind === "escrow" ? "−" : "+") : ""}
+              {fmtPi(e.amountPi)}
+            </strong>
+          </div>
+          <dl className="mt-2 space-y-1.5 text-xs leading-relaxed">
+            <div className="flex flex-wrap gap-x-2">
+              <dt className="shrink-0 text-[var(--dim)]">{t.receiptAmount}:</dt>
+              <dd className="font-bold">{fmtPi(e.amountPi)}</dd>
+            </div>
+            {e.at && (
+              <div className="flex flex-wrap gap-x-2">
+                <dt className="shrink-0 text-[var(--dim)]">{t.receiptTime}:</dt>
+                <dd className="font-bold">{fmtDateTime(e.at, lang)}</dd>
+              </div>
+            )}
+            <div className="flex flex-wrap gap-x-2">
+              <dt className="shrink-0 text-[var(--dim)]">{t.receiptStatus}:</dt>
+              <dd className="min-w-0 font-bold">{e.statusLabel}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-[var(--dim)]">{t.receiptTxid}:</dt>
+              <dd
+                dir="ltr"
+                className="mt-0.5 break-all text-start font-mono text-[11px] leading-relaxed"
+              >
+                {e.txid ?? t.receiptNoTxid}
+              </dd>
+            </div>
+          </dl>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function PaymentReceipt({ entries }: { entries: ReceiptEntry[] }) {
+  const { t } = useI18n();
+  if (entries.length === 0) return null;
+  return (
+    <section aria-label={t.receiptTitle} className="mt-3 min-w-0">
+      <h4 className="mb-2 font-display text-sm font-black">{t.receiptTitle}</h4>
+      <ReceiptRows entries={entries} />
+    </section>
+  );
+}
+
+type WalletHistoryEntry = ReceiptEntry & {
+  orderId: number;
+  title: string;
+};
+
+function WalletHistory({ entries }: { entries: WalletHistoryEntry[] }) {
+  const { t } = useI18n();
+  return (
+    <div className="min-w-0 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:col-span-2">
+      <h3 className="font-display text-lg font-black">{t.walletHistoryTitle}</h3>
+      {entries.length === 0 ? (
+        <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
+          {t.walletHistoryEmpty}
+        </p>
+      ) : (
+        <ul className="mt-3 space-y-3">
+          {entries.map((e, i) => (
+            <li key={`${e.kind}-${e.orderId}-${i}`} className="min-w-0">
+              <p className="mb-1.5 flex flex-wrap gap-x-2 text-sm">
+                <strong className="min-w-0 break-words font-display">{e.title}</strong>
+                <span className="shrink-0 text-[var(--dim)]">
+                  {t.historyOrder(e.orderId)}
+                </span>
+              </p>
+              <ReceiptRows entries={[e]} signed />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 function Stars({ value, size = "text-base" }: { value: number; size?: string }) {
@@ -7235,10 +7393,38 @@ function OrderCard({
           <strong className="font-display text-base">{fmtPi(order.sellerNetPi)}</strong>
         </div>
       </div>
-      <p className="mt-2 text-xs text-[var(--dim)]">
+      <p className="mt-2 break-all text-xs text-[var(--dim)]">
         {t.paymentRefLabel}{" "}
         <span dir="ltr" className="font-mono">{order.paymentRef}</span>
       </p>
+
+      <PaymentReceipt
+        entries={[
+          {
+            kind: "escrow",
+            amountPi: order.amountPi,
+            statusLabel: t.paymentStatus[order.paymentStatus] ?? order.paymentStatus,
+            txid: order.piTxid,
+            at: order.paymentCompletedAt ?? order.createdAt,
+          },
+          ...(order.status === "completed" || order.payoutStatus
+            ? [
+                {
+                  kind: "payout" as const,
+                  amountPi: order.sellerNetPi,
+                  statusLabel: order.payoutStatus
+                    ? (t.payoutStatus[order.payoutStatus] ?? order.payoutStatus)
+                    : t.status[order.status],
+                  txid: order.payoutTxid,
+                  at:
+                    order.payoutCompletedAt ??
+                    order.payoutSubmittedAt ??
+                    order.completedAt,
+                },
+              ]
+            : []),
+        ]}
+      />
 
       {order.status === "completed" && order.payoutStatus && (
         <div className="mt-2 text-xs">
@@ -7774,6 +7960,21 @@ function WalletPanel({
               </>
             )}
           </div>
+
+          <WalletHistory
+            entries={w.history.map((h) => ({
+              kind: h.kind,
+              orderId: h.orderId,
+              title: h.title,
+              amountPi: h.amountPi,
+              statusLabel:
+                h.kind === "escrow"
+                  ? (t.paymentStatus[h.status] ?? h.status)
+                  : (t.payoutStatus[h.status] ?? h.status),
+              txid: h.txid,
+              at: h.at,
+            }))}
+          />
 
           <p className="text-sm leading-relaxed text-[var(--dim)] sm:col-span-2">{t.walletNote}</p>
         </div>
@@ -12058,10 +12259,33 @@ function DemoOrderCard({
           <strong className="font-display text-base">{fmtPi(order.sellerNetPi)}</strong>
         </div>
       </div>
-      <p className="mt-2 text-xs text-[var(--dim)]">
+      <p className="mt-2 break-all text-xs text-[var(--dim)]">
         {t.paymentRefLabel}{" "}
         <span dir="ltr" className="font-mono">{order.paymentRef}</span>
       </p>
+
+      <PaymentReceipt
+        entries={[
+          {
+            kind: "escrow",
+            amountPi: order.amountPi,
+            statusLabel: t.paymentStatus.simulated ?? "simulated",
+            txid: null,
+            at: order.createdAt,
+          },
+          ...(order.status === "completed"
+            ? [
+                {
+                  kind: "payout" as const,
+                  amountPi: order.sellerNetPi,
+                  statusLabel: t.payoutStatus.simulated ?? "simulated",
+                  txid: null,
+                  at: order.completedAt,
+                },
+              ]
+            : []),
+        ]}
+      />
 
       {order.deliveryNote && (
         <p className="mt-3 rounded-xl bg-emerald-950 px-4 py-3 text-sm leading-relaxed">
@@ -12226,7 +12450,7 @@ function DemoOrderCard({
 }
 
 function DemoWallet({ orders }: { orders: DemoOrder[] }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const round = (n: number) => Math.round(n * 10000) / 10000;
   const sold = orders.filter((o) => o.sellerPiUid === DEMO_ME.piUid);
   const bought = orders.filter((o) => o.buyerPiUid === DEMO_ME.piUid);
@@ -12314,6 +12538,29 @@ function DemoWallet({ orders }: { orders: DemoOrder[] }) {
             </div>
           </dl>
         </div>
+
+        <WalletHistory
+          entries={[
+            ...bought.map((o) => ({
+              kind: "escrow" as const,
+              orderId: o.id,
+              title: tx(o.gigTitle, lang),
+              amountPi: o.amountPi,
+              statusLabel: t.paymentStatus.simulated ?? "simulated",
+              txid: null,
+              at: o.createdAt,
+            })),
+            ...soldDone.map((o) => ({
+              kind: "payout" as const,
+              orderId: o.id,
+              title: tx(o.gigTitle, lang),
+              amountPi: o.sellerNetPi,
+              statusLabel: t.payoutStatus.simulated ?? "simulated",
+              txid: null,
+              at: o.completedAt ?? o.createdAt,
+            })),
+          ].sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""))}
+        />
 
         <p className="text-sm leading-relaxed text-[var(--dim)] sm:col-span-2">{t.walletNote}</p>
       </div>

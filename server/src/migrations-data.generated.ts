@@ -18,4 +18,5 @@ export const MIGRATIONS: readonly MigrationSql[] = [
   { tag: "0010_gig_cover_image", sql: "ALTER TABLE `gigs` ADD COLUMN `cover_image` text;\n" },
   { tag: "0011_gig_custom_category", sql: "ALTER TABLE `gigs` ADD COLUMN `custom_category` text;\n" },
   { tag: "0012_favorites", sql: "CREATE TABLE `favorites` (\n\t`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,\n\t`user_pi_uid` text NOT NULL,\n\t`gig_id` integer NOT NULL,\n\t`created_at` integer NOT NULL,\n\tFOREIGN KEY (`gig_id`) REFERENCES `gigs` (`id`)\n);\n--> statement-breakpoint\nCREATE UNIQUE INDEX `favorites_user_gig_unique` ON `favorites` (`user_pi_uid`, `gig_id`);\n" },
+  { tag: "0013_payment_receipt_times", sql: "ALTER TABLE `orders` ADD COLUMN `payment_completed_at` integer;\n--> statement-breakpoint\nALTER TABLE `orders` ADD COLUMN `payout_submitted_at` integer;\n--> statement-breakpoint\nALTER TABLE `orders` ADD COLUMN `payout_completed_at` integer;\n" },
 ];

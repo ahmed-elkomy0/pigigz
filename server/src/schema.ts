@@ -160,6 +160,12 @@ export const orders = sqliteTable("orders", {
   payoutIdempotencyKey: text("payout_idempotency_key"),
   /** Last payout error (sanitized; never contains any secret). */
   payoutError: text("payout_error"),
+  /** When the buyer→app escrow payment completed (receipt time). */
+  paymentCompletedAt: integer("payment_completed_at", { mode: "timestamp_ms" }),
+  /** When the app→freelancer payout transaction was submitted on-chain. */
+  payoutSubmittedAt: integer("payout_submitted_at", { mode: "timestamp_ms" }),
+  /** When the payout completed (or was simulated-released) — receipt time. */
+  payoutCompletedAt: integer("payout_completed_at", { mode: "timestamp_ms" }),
   deliveryNote: text("delivery_note"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()

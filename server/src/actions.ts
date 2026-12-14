@@ -598,6 +598,7 @@ async function fulfillIntent(
     piPaymentId: intent.piPaymentId,
     piTxid: intent.piTxid,
     paymentStatus: "completed" as const,
+    paymentCompletedAt: new Date(),
   };
 
   let orderId: number;
@@ -773,7 +774,11 @@ async function recoverPayoutFromChainTx(
   const piCancelled = await cancelPiPaymentQuietly(ctx, payoutId);
   await db
     .update(schema.orders)
-    .set({ payoutStatus: "completed", payoutError: null })
+    .set({
+      payoutStatus: "completed",
+      payoutError: null,
+      payoutCompletedAt: new Date(),
+    })
     .where(eq(schema.orders.id, orderId));
   return { piCancelled };
 }
@@ -824,7 +829,11 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
       // and simulated, exactly as before this change.
       await db
         .update(schema.orders)
-        .set({ payoutStatus: "simulated", payoutError: null })
+        .set({
+          payoutStatus: "simulated",
+          payoutError: null,
+          payoutCompletedAt: new Date(),
+        })
         .where(eq(schema.orders.id, orderId));
       return;
     }
@@ -920,14 +929,23 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
       payoutTxid = submitted.txid;
       await db
         .update(schema.orders)
-        .set({ payoutTxid, payoutStatus: "submitted", payoutError: null })
+        .set({
+          payoutTxid,
+          payoutStatus: "submitted",
+          payoutError: null,
+          payoutSubmittedAt: new Date(),
+        })
         .where(eq(schema.orders.id, orderId));
     }
 
     const markPayoutCompleted = async () => {
       await db
         .update(schema.orders)
-        .set({ payoutStatus: "completed", payoutError: null })
+        .set({
+          payoutStatus: "completed",
+          payoutError: null,
+          payoutCompletedAt: new Date(),
+        })
         .where(eq(schema.orders.id, orderId));
     };
 
@@ -1061,6 +1079,13 @@ const orderShape = z.object({
   /** On-chain tx of the payout once submitted; the client shows the
    *  "confirm from the chain" recovery button only when this exists. */
   payoutTxid: z.string().nullable(),
+  /** Blockchain txid of the buyer→app escrow payment (receipt). */
+  piTxid: z.string().nullable(),
+  /** Receipt times (ISO); null on rows created before they were stored —
+   *  the client falls back to createdAt/completedAt for those. */
+  paymentCompletedAt: z.string().nullable(),
+  payoutSubmittedAt: z.string().nullable(),
+  payoutCompletedAt: z.string().nullable(),
   deliveryNote: z.string().nullable(),
   createdAt: z.string(),
   deliveredAt: z.string().nullable(),
@@ -1384,6 +1409,7 @@ export const Actions = {
           commissionPi,
           sellerNetPi,
           paymentRef,
+          paymentCompletedAt: new Date(),
         })
         .returning({ id: schema.orders.id });
       const inserted = result[0];
@@ -1448,6 +1474,16 @@ export const Actions = {
             payoutStatus: o.payoutStatus ?? null,
             payoutError: o.payoutError ?? null,
             payoutTxid: o.payoutTxid ?? null,
+            piTxid: o.piTxid ?? null,
+            paymentCompletedAt: o.paymentCompletedAt
+              ? o.paymentCompletedAt.toISOString()
+              : null,
+            payoutSubmittedAt: o.payoutSubmittedAt
+              ? o.payoutSubmittedAt.toISOString()
+              : null,
+            payoutCompletedAt: o.payoutCompletedAt
+              ? o.payoutCompletedAt.toISOString()
+              : null,
             deliveryNote: o.deliveryNote,
             createdAt: o.createdAt.toISOString(),
             deliveredAt: o.deliveredAt ? o.deliveredAt.toISOString() : null,
@@ -2890,6 +2926,7 @@ export const Actions = {
             commissionPi,
             sellerNetPi,
             paymentRef,
+            paymentCompletedAt: new Date(),
           })
           .returning({ id: schema.orders.id }),
         db
@@ -2952,6 +2989,20 @@ export const Actions = {
       boughtCompleted: z.number(),
       boughtPending: z.number(),
       walletAddress: z.string().nullable(),
+      /** Payment receipts, newest first: escrow payments the user made as
+       *  buyer and payouts released to them as freelancer, each with its
+       *  amount, time, blockchain txid (null when simulated) and status. */
+      history: z.array(
+        z.object({
+          kind: z.enum(["escrow", "payout"]),
+          orderId: z.number(),
+          title: z.string(),
+          amountPi: z.number(),
+          status: z.string(),
+          txid: z.string().nullable(),
+          at: z.string(),
+        }),
+      ),
     }),
     async handler(ctx, args) {
       const user = await requirePiUser(ctx, args.auth);
@@ -2972,7 +3023,42 @@ export const Actions = {
       const boughtPending = bought.filter(
         (o) => o.status === "awaiting_delivery" || o.status === "delivered",
       );
+      const gigRows = await db.select().from(schema.gigs);
+      const gigTitle = (o: (typeof orderRows)[number]) =>
+        o.title ??
+        gigRows.find((g) => g.id === o.gigId)?.title ??
+        "خدمة محذوفة";
+      const history = [
+        ...bought.map((o) => ({
+          kind: "escrow" as const,
+          orderId: o.id,
+          title: gigTitle(o),
+          amountPi: o.amountPi,
+          status: o.paymentStatus as string,
+          txid: o.piTxid ?? null,
+          at: (o.paymentCompletedAt ?? o.createdAt).toISOString(),
+        })),
+        ...sold
+          .filter((o) => o.status === "completed" && o.payoutStatus)
+          .map((o) => ({
+            kind: "payout" as const,
+            orderId: o.id,
+            title: gigTitle(o),
+            amountPi: o.sellerNetPi,
+            status: o.payoutStatus as string,
+            txid: o.payoutTxid ?? null,
+            at: (
+              o.payoutCompletedAt ??
+              o.payoutSubmittedAt ??
+              o.completedAt ??
+              o.createdAt
+            ).toISOString(),
+          })),
+      ]
+        .sort((a, b) => b.at.localeCompare(a.at))
+        .slice(0, 50);
       return {
+        history,
         earnedPi: roundPi(soldDone.reduce((s, o) => s + o.sellerNetPi, 0)),
         payoutPendingPi: roundPi(
           soldDone
