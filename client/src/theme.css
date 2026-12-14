@@ -1,6 +1,7 @@
 @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@500;700;800;900&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
 @import "tailwindcss";
 @import "tailwindcss-safe-area";
+@import "@heroui/styles";
 
 @theme {
   --text-xs: 12px;
@@ -99,3 +100,31 @@ body {
   outline: 3px solid var(--gold);
   outline-offset: 2px;
 }
+
+/* HeroUI v3 test theme — PiGigz identity preserved (deep purple + gold).
+   HeroUI tokens drive surfaces/fields/focus; primitives get HeroUI polish. */
+:root, .dark, [data-theme="dark"] {
+  --background:#22104a; --foreground:#fff;
+  --surface:#2e1763; --surface-foreground:#fff;
+  --surface-secondary:#3a1f7a; --surface-secondary-foreground:#fff;
+  --surface-tertiary:#45268c; --surface-tertiary-foreground:#fff;
+  --overlay:#2e1763; --overlay-foreground:#fff;
+  --muted:rgba(255,255,255,.78);
+  --accent:#7c3aed; --accent-foreground:#fff;
+  --default:#3a1f7a; --default-foreground:#fff;
+  --field-background:rgba(255,255,255,.10); --field-foreground:#fff;
+  --field-placeholder:rgba(255,255,255,.65); --field-border:rgba(255,255,255,.35);
+  --separator:rgba(255,255,255,.18); --focus:#ffd968;
+  --segment:#ffd968; --segment-foreground:#2a1503;
+}
+body{background:
+  radial-gradient(560px 380px at 85% -60px, rgba(124,58,237,.55), transparent 65%),
+  radial-gradient(420px 320px at -80px 320px, rgba(242,169,0,.20), transparent 65%),
+  linear-gradient(180deg,#2a1360 0%,#22104a 45%,#190a38 100%);
+  background-attachment:fixed; color:#fff;}
+button{border-radius:999px; transition:transform .15s ease, filter .15s ease, background-color .15s ease;}
+button:active{transform:scale(.97);}
+input,select,textarea{border-radius:14px !important;}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--focus); outline-offset:1px;}
+[class*="rounded-2xl"],[class*="rounded-3xl"]{box-shadow:0 10px 30px rgba(10,2,32,.35);}
+@media (prefers-reduced-motion:reduce){button{transition:none} button:active{transform:none}}
