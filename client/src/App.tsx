@@ -2196,6 +2196,7 @@ const GLASS_CSS = `
   color:#fff;
 }
 .pg-glass-soft{
+  border-radius:18px;
   background:linear-gradient(150deg,rgba(255,255,255,.10),rgba(255,255,255,.04));
   -webkit-backdrop-filter:blur(8px) saturate(1.1);
   backdrop-filter:blur(8px) saturate(1.1);
@@ -3488,7 +3489,7 @@ export function App() {
         </header>
 
         <FavoritesProvider session={session} demo={demo}>
-        <main className="mx-auto max-w-5xl px-4 pb-28 pl-4 sm:pl-20 xl:pl-4">
+        <main className="mx-auto max-w-5xl px-4 pb-44 pl-4 sm:pb-28 sm:pl-20 xl:pl-4">
           {demo ? (
             <DemoMode onExit={exitDemo} />
           ) : profileUid != null ? (
@@ -3574,9 +3575,9 @@ export function App() {
         {!demo && (
         <nav
           aria-label="Main"
-          className="pg-glass fixed left-2 top-1/2 z-40 -translate-y-1/2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-lg"
+          className="pg-glass fixed inset-x-2 bottom-14 z-40 rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-lg sm:inset-x-auto sm:left-2 sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2"
         >
-          <div className="flex w-16 flex-col py-1">
+          <div className="flex flex-row py-1 sm:w-16 sm:flex-col">
             {(
               [
                 { key: "market", label: t.nav.market },
@@ -3595,7 +3596,7 @@ export function App() {
                   setProfileUid(null);
                   if (tab.key === "market") setSelectedGigId(null);
                 }}
-                className={`px-1 py-3 text-center font-display text-[10px] font-bold leading-tight sm:text-[11px] ${
+                className={`flex-1 px-1 py-3 text-center font-display text-[10px] font-bold leading-tight sm:flex-none sm:text-[11px] ${
                   view === tab.key && profileUid == null
                     ? "text-[var(--gold)]"
                     : "text-[var(--dim)]"
@@ -3828,7 +3829,7 @@ function Market({
               }`}
             >
               <CatTile category={c.key} className="h-16 w-full sm:h-20" size="sm" />
-              <span className="block py-2 font-display text-sm font-bold text-white sm:text-base">
+              <span className="block px-1.5 py-2 font-display text-[13px] font-bold leading-tight text-white sm:text-base">
                 <span
                   aria-hidden="true"
                   className="me-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle"
@@ -10091,9 +10092,9 @@ function DemoMode({ onExit }: { onExit: () => void }) {
 
       <nav
         aria-label="Demo"
-        className="pg-glass fixed left-2 top-1/2 z-40 -translate-y-1/2 rounded-2xl border-2 border-[var(--gold)] bg-[var(--surface)] shadow-lg"
+        className="pg-glass fixed inset-x-2 bottom-14 z-40 rounded-2xl border-2 border-[var(--gold)] bg-[var(--surface)] shadow-lg sm:inset-x-auto sm:left-2 sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2"
       >
-        <div className="flex w-16 flex-col py-1">
+        <div className="flex flex-row py-1 sm:w-16 sm:flex-col">
           {(
             [
               { key: "market", label: t.nav.market },
@@ -10112,7 +10113,7 @@ function DemoMode({ onExit }: { onExit: () => void }) {
                 setProfileUid(null);
                 if (tab.key === "market") setGigId(null);
               }}
-              className={`px-1 py-3 text-center font-display text-[10px] font-bold leading-tight sm:text-[11px] ${
+              className={`flex-1 px-1 py-3 text-center font-display text-[10px] font-bold leading-tight sm:flex-none sm:text-[11px] ${
                 view === tab.key && profileUid == null
                   ? "text-[var(--gold)]"
                   : "text-[var(--dim)]"
@@ -10749,7 +10750,7 @@ function DemoMarket({
               }`}
             >
               <CatTile category={c.key} className="h-16 w-full sm:h-20" size="sm" />
-              <span className="block py-2 font-display text-sm font-bold text-white sm:text-base">
+              <span className="block px-1.5 py-2 font-display text-[13px] font-bold leading-tight text-white sm:text-base">
                 <span
                   aria-hidden="true"
                   className="me-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle"
