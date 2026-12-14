@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@500;700;800;900&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=IBM+Plex+Sans+Arabic:wght@300;400;500;600&display=swap');
 @import "tailwindcss";
 @import "tailwindcss-safe-area";
 
@@ -19,24 +19,24 @@
   --text-3xl--line-height: 36px;
   --text-4xl: 36px;
   --text-4xl--line-height: 40px;
-  --font-display: "Cairo", "IBM Plex Sans Arabic", system-ui, sans-serif;
-  --font-body: "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --font-display: "Inter", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --font-body: "Inter", "IBM Plex Sans Arabic", system-ui, sans-serif;
 }
 
 :root {
-  color-scheme: dark;
-  --bg: #22104a;
-  --surface: rgba(255,255,255,.12);
-  --surface-alt: rgba(255,255,255,.07);
-  --text: #ffffff;
-  --dim: rgba(255,255,255,.86);
-  --border: rgba(255,255,255,.55);
-  --accent: #f2a900;
-  --gold: #ffd968;
-  --gold-soft: rgba(255,217,104,.16);
-  --success: #5eeaa0;
-  --danger: #ffa08f;
-  --radius: 20px;
+  color-scheme: light;
+  --bg: #f6f9fc;
+  --surface: #ffffff;
+  --surface-alt: #f6f9fc;
+  --text: #0d253d;
+  --dim: #64748d;
+  --border: #e3e8ee;
+  --accent: #533afd;
+  --gold: #533afd;
+  --gold-soft: #eef0ff;
+  --success: #067647;
+  --danger: #b42318;
+  --radius: 12px;
   --space-surface: var(--surface);
   --space-surface-alt: var(--surface-alt);
   --space-muted: var(--dim);
@@ -96,6 +96,15 @@ body {
 
 /* Visible keyboard focus everywhere (gold ring on the purple ground). */
 :focus-visible {
-  outline: 3px solid var(--gold);
+  outline: 3px solid #533afd;
   outline-offset: 2px;
 }
+
+/* Stripe DESIGN.md demo layer */
+body{background:#f6f9fc;color:#0d253d;font-feature-settings:"ss01";font-weight:300}
+.font-display{letter-spacing:-.02em;font-weight:300}
+button{border-radius:9999px}
+input,select,textarea{border-color:#a8c3de!important;background:#fff;color:#0d253d;border-radius:6px}
+input:focus,select:focus,textarea:focus{border-color:#533afd!important;outline:2px solid rgba(83,58,253,.25)}
+/* tabular money */
+.pg-root{font-variant-numeric:tabular-nums}

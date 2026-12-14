@@ -129,10 +129,10 @@ function CatTile({
       aria-label={t.catImgAlt(t.cat[category])}
       className={`relative flex items-center justify-center overflow-hidden ${className}`}
       style={{
-        background: `radial-gradient(90% 90% at 85% 0%, ${color}33 0%, transparent 60%), linear-gradient(160deg, #22104a, #3a1160 55%, #101a3d)`,
+        background: `radial-gradient(90% 90% at 85% 0%, ${color}33 0%, transparent 60%), linear-gradient(160deg, #ffffff, #f6f9fc 55%, #eef0ff)`,
       }}
     >
-      <span aria-hidden="true" className="absolute inset-x-0 top-0 h-px bg-white/55" />
+      <span aria-hidden="true" className="absolute inset-x-0 top-0 h-px bg-[#f6f9fc]5" />
       <span aria-hidden="true" className={`relative ${iconSize}`} style={{ color }}>
         {CAT_GLYPH[category]}
       </span>
@@ -224,10 +224,10 @@ function MorphLogo({
         aria-label={glyphLabel(step)}
         className="relative flex h-full w-full items-center justify-center"
         style={{
-          background: `radial-gradient(90% 90% at 85% 0%, ${color}33 0%, transparent 60%), linear-gradient(160deg, #22104a, #3a1160 55%, #101a3d)`,
+          background: `radial-gradient(90% 90% at 85% 0%, ${color}33 0%, transparent 60%), linear-gradient(160deg, #ffffff, #f6f9fc 55%, #eef0ff)`,
         }}
       >
-        <span aria-hidden="true" className="absolute inset-x-0 top-0 h-px bg-white/55" />
+        <span aria-hidden="true" className="absolute inset-x-0 top-0 h-px bg-[#f6f9fc]5" />
         <span aria-hidden="true" className="relative h-3/5 w-3/5" style={{ color }}>
           {CAT_GLYPH[step]}
         </span>
@@ -1524,9 +1524,9 @@ function FavHeartBtn({
         e.stopPropagation();
         onToggle();
       }}
-      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[rgba(255,255,255,.45)] bg-[rgba(10,4,36,.45)] text-[22px] leading-none shadow-md backdrop-blur-sm ${className}`}
+      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[#e3e8ee] bg-white text-[22px] leading-none shadow-md backdrop-blur-sm ${className}`}
     >
-      <span aria-hidden="true" className={saved ? "text-[var(--gold)]" : "text-white"}>
+      <span aria-hidden="true" className={saved ? "text-[var(--gold)]" : "text-[#64748d]"}>
         {saved ? "♥" : "♡"}
       </span>
     </button>
@@ -2016,7 +2016,7 @@ function LoginGate({
             type="button"
             onClick={onLogin}
             disabled={loginBusy || !sdkReady}
-            className="mt-4 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-black text-[#3b1145] disabled:opacity-60"
+            className="mt-4 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-black text-white disabled:opacity-60"
           >
             {loginBusy ? t.loggingIn : t.login}
           </button>
@@ -2037,7 +2037,7 @@ function LoginGate({
             href={PI_SANDBOX_URL}
             target="_blank"
             rel="noreferrer"
-            className="mt-4 inline-block rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-black text-[#3b1145]"
+            className="mt-4 inline-block rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-black text-white"
           >
             {t.openSandbox}
           </a>
@@ -2056,7 +2056,7 @@ function LoginGate({
           href={PI_SANDBOX_URL}
           target="_blank"
           rel="noreferrer"
-          className="mt-3 inline-block rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-black text-[#3b1145]"
+          className="mt-3 inline-block rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-black text-white"
         >
           {t.openSandbox}
         </a>
@@ -2103,7 +2103,7 @@ function PaymentSheet({
                     i < step
                       ? "bg-[var(--success)] text-[#052e1b]"
                       : i === step
-                        ? "step-pop bg-[var(--gold)] text-[#3b1145]"
+                        ? "step-pop bg-[var(--gold)] text-white"
                         : "bg-[var(--surface-alt)] text-[var(--dim)]"
                   }`}
                 >
@@ -2142,7 +2142,7 @@ function PaymentSheet({
             <button
               type="button"
               onClick={onDone}
-              className="mt-5 w-full rounded-full bg-[var(--gold)] py-3 font-display text-lg font-bold text-[#3b1145]"
+              className="mt-5 w-full rounded-full bg-[var(--gold)] py-3 font-display text-lg font-bold text-white"
             >
               {doneLabel}
             </button>
@@ -2162,45 +2162,45 @@ function PaymentSheet({
 const GLASS_CSS = `
 .pg-root{
   background:
-    radial-gradient(620px 420px at 86% 10%, rgba(255,170,60,.16), transparent 70%),
-    radial-gradient(680px 480px at 8% 88%, rgba(0,196,176,.10), transparent 70%),
-    radial-gradient(760px 560px at 52% 46%, rgba(146,84,255,.18), transparent 70%),
-    linear-gradient(160deg,#22104a 0%,#3a1160 48%,#101a3d 100%);
+    radial-gradient(620px 420px at 86% 0%, rgba(249,107,238,.28), transparent 70%),
+    radial-gradient(680px 480px at 8% 0%, rgba(234,34,97,.16), transparent 70%),
+    radial-gradient(760px 560px at 52% 0%, rgba(83,58,253,.30), transparent 70%),
+    linear-gradient(180deg,#f5e9d4 0%,#f6f9fc 340px,#f6f9fc 100%);
 }
 @media (max-width:640px){
   .pg-root{
     background:
-      radial-gradient(620px 420px at 86% 10%, rgba(255,170,60,.16), transparent 70%),
-      radial-gradient(680px 480px at 8% 88%, rgba(0,196,176,.10), transparent 70%),
-      radial-gradient(760px 560px at 52% 46%, rgba(146,84,255,.18), transparent 70%),
-      linear-gradient(160deg,#22104a 0%,#3a1160 48%,#101a3d 100%);
+      radial-gradient(620px 420px at 86% 0%, rgba(249,107,238,.28), transparent 70%),
+      radial-gradient(680px 480px at 8% 0%, rgba(234,34,97,.16), transparent 70%),
+      radial-gradient(760px 560px at 52% 0%, rgba(83,58,253,.30), transparent 70%),
+      linear-gradient(180deg,#f5e9d4 0%,#f6f9fc 340px,#f6f9fc 100%);
   }
 }
 .pg-header{
-  background:linear-gradient(135deg,rgba(34,16,74,.88),rgba(16,26,61,.72));
+  background:rgba(255,255,255,.92);
   /* No backdrop-filter here on purpose: the header background is already
      .88/.72 opaque over the smooth dark page gradient, so the 16px blur
      was invisible — but it forced the browser to re-blur the whole header
      on every hero animation frame (shine sweep, float, logo morph flip),
      which is what made the first page feel heavy on older laptops. */
-  border-bottom:1px solid rgba(255,255,255,.18);
-  box-shadow:0 4px 16px rgba(8,4,36,.28);
+  border-bottom:1px solid #e3e8ee;
+  box-shadow:rgba(0,55,112,.08) 0 1px 3px;
 }
 .pg-glass{
-  background:linear-gradient(150deg,rgba(255,255,255,.14),rgba(255,255,255,.05));
+  background:#ffffff;
   -webkit-backdrop-filter:blur(10px) saturate(1.15);
   backdrop-filter:blur(10px) saturate(1.15);
-  border-color:rgba(255,255,255,.38);
-  border-radius:20px;
-  box-shadow:0 6px 20px rgba(8,4,36,.28),inset 0 1px 0 rgba(255,255,255,.25);
-  color:#fff;
+  border-color:#e3e8ee;
+  border-radius:12px;
+  box-shadow:rgba(0,55,112,.08) 0 1px 3px;
+  color:#0d253d;
 }
 .pg-glass-soft{
-  background:linear-gradient(150deg,rgba(255,255,255,.10),rgba(255,255,255,.04));
+  background:#f6f9fc;
   -webkit-backdrop-filter:blur(8px) saturate(1.1);
   backdrop-filter:blur(8px) saturate(1.1);
-  box-shadow:0 4px 16px rgba(8,4,36,.24),inset 0 1px 0 rgba(255,255,255,.2);
-  color:#fff;
+  box-shadow:rgba(0,55,112,.08) 0 1px 3px;
+  color:#0d253d;
 }
 /* Overlay panels (notifications): the same frosted glass as .pg-glass
    but on a DARK base with a slight blur. The old notifications panel
@@ -2209,13 +2209,13 @@ const GLASS_CSS = `
    The dark base (90%) + 10px blur keeps the glass feel (border, shadow,
    top highlight, soft frosted backdrop) while the text reads cleanly. */
 .pg-panel{
-  background:linear-gradient(160deg,rgba(34,16,74,.9),rgba(16,26,61,.9));
+  background:#ffffff;
   -webkit-backdrop-filter:blur(10px) saturate(1.3);
   backdrop-filter:blur(10px) saturate(1.3);
-  border:1px solid rgba(255,255,255,.38);
-  border-radius:20px;
-  box-shadow:0 10px 28px rgba(8,4,36,.4),inset 0 1px 0 rgba(255,255,255,.2);
-  color:#fff;
+  border:1px solid #e3e8ee;
+  border-radius:12px;
+  box-shadow:rgba(0,55,112,.08) 0 8px 24px,rgba(0,55,112,.04) 0 2px 6px;
+  color:#0d253d;
 }
 /* Repeated gig cards: the same glass look (translucent gradient, border,
    shadow) with NO backdrop-filter at all — the market renders ~18 of these
@@ -2224,11 +2224,11 @@ const GLASS_CSS = `
    laptops. The gradient is translucent so the backdrop still shows
    through; hero / wallet / nav keep the full frosted glass. */
 .pg-glass-card{
-  background:linear-gradient(150deg,rgba(255,255,255,.14),rgba(255,255,255,.05));
-  border-color:rgba(255,255,255,.38);
-  border-radius:20px;
-  box-shadow:0 6px 20px rgba(8,4,36,.28),inset 0 1px 0 rgba(255,255,255,.25);
-  color:#fff;
+  background:#ffffff;
+  border-color:#e3e8ee;
+  border-radius:12px;
+  box-shadow:rgba(0,55,112,.08) 0 1px 3px;
+  color:#0d253d;
 }
 /* Hero glass: same frosted look as .pg-glass but NO backdrop-filter.
    The hero's second card sits over the header's own dark gradient, so
@@ -2238,11 +2238,11 @@ const GLASS_CSS = `
    older laptops. The gradient is translucent so the backdrop still
    shows through. */
 .pg-hero-glass{
-  background:linear-gradient(150deg,rgba(255,255,255,.14),rgba(255,255,255,.05));
-  border-color:rgba(255,255,255,.38);
-  border-radius:20px;
-  box-shadow:0 6px 20px rgba(8,4,36,.28),inset 0 1px 0 rgba(255,255,255,.25);
-  color:#fff;
+  background:#ffffff;
+  border-color:#e3e8ee;
+  border-radius:12px;
+  box-shadow:rgba(0,55,112,.08) 0 1px 3px;
+  color:#0d253d;
 }
 /* The suggestions ball: a perfect glossy circle (water drop). The radius
    is set here AND inline (borderRadius 50%) because .pg-glass sets
@@ -2263,16 +2263,16 @@ const GLASS_CSS = `
   backdrop-filter:blur(14px) saturate(1.5);
   border:1px solid rgba(255,255,255,.55);
   box-shadow:0 6px 18px rgba(8,4,36,.4), inset 0 1px 3px rgba(255,255,255,.3);
-  color:#fff;
+  color:#0d253d;
 }
 /* The shaking face: the whole ball trembles briefly while it shows. */
 @keyframes pg-ball-shake{0%,100%{transform:translate(0,0);}20%{transform:translate(-2px,1px);}40%{transform:translate(2px,-1px);}60%{transform:translate(-2px,-1px);}80%{transform:translate(2px,1px);}}
 .pg-ball-shaking{animation:pg-ball-shake .45s linear infinite;}
 @media (prefers-reduced-motion: reduce){.pg-ball-shaking{animation:none;}}
 @media (max-width:640px){
-  .pg-glass{border-color:rgba(255,255,255,.5);}
-  .pg-glass-soft{border-color:rgba(255,255,255,.42);}
-  .pg-glass-card{border-color:rgba(255,255,255,.5);}
+  .pg-glass{border-color:#e3e8ee;}
+  .pg-glass-soft{border-color:#e3e8ee;}
+  .pg-glass-card{border-color:#e3e8ee;}
 }
 @supports not ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){
   .pg-glass,.pg-glass-soft{background:var(--surface);}
@@ -2680,7 +2680,7 @@ function NotificationsBell({ demo, session }: { demo: boolean; session: PiSessio
         onClick={() => setOpen((v) => !v)}
         aria-label={t.notifTitle}
         aria-expanded={open}
-        className="relative flex h-11 w-11 items-center justify-center rounded-full bg-[var(--gold)] text-[#3b1145]"
+        className="relative flex h-11 w-11 items-center justify-center rounded-full bg-[var(--gold)] text-white"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-6 w-6" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></svg>
         {unread > 0 && (
@@ -2767,7 +2767,7 @@ function NotificationsBell({ demo, session }: { demo: boolean; session: PiSessio
               <button
                 type="button"
                 onClick={simulate}
-                className="mt-3 w-full rounded-full bg-[var(--gold)] px-4 py-2 font-display text-sm font-black text-[#3b1145]"
+                className="mt-3 w-full rounded-full bg-[var(--gold)] px-4 py-2 font-display text-sm font-black text-white"
               >
                 {t.notifSimulate}
               </button>
@@ -3171,8 +3171,8 @@ export function App() {
                   aria-pressed={demo}
                   className={`rounded-full px-4 py-1.5 font-display text-sm font-black ${
                     demo
-                      ? "bg-white text-[#3b1145]"
-                      : "bg-[var(--gold)] text-[#3b1145] ring-2 ring-white/70"
+                      ? "bg-white text-white"
+                      : "bg-[var(--gold)] text-white ring-2 ring-white/70"
                   }`}
                 >
                   {demo ? t.demoExit : t.demoTry}
@@ -3184,7 +3184,7 @@ export function App() {
                     aria-haspopup="menu"
                     aria-expanded={langMenuOpen}
                     aria-label={lang === "ar" ? "اللغة" : lang === "es" ? "Idioma" : "Language"}
-                    className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--gold)] text-[#3b1145]"
+                    className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--gold)] text-white"
                   >
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-6 w-6" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
                   </button>
@@ -3218,7 +3218,7 @@ export function App() {
                             setLangMenuOpen(false);
                           }}
                           className={`flex w-full items-center justify-between px-4 py-2.5 text-start text-sm font-bold ${
-                            lang === o.code ? "bg-[var(--gold)] text-[#3b1145]" : "text-[#3b1145]"
+                            lang === o.code ? "bg-[var(--gold)] text-white" : "text-white"
                           }`}
                         >
                           <span>{o.label}</span>
@@ -3249,7 +3249,7 @@ export function App() {
                   }}
                   className={`min-w-0 flex-1 whitespace-nowrap rounded-full px-2 py-1.5 text-center text-xs font-black ${
                     NETWORK_MODE === mode
-                      ? "bg-[var(--gold)] text-[#3b1145]"
+                      ? "bg-[var(--gold)] text-white"
                       : "text-[var(--gold)]"
                   }`}
                 >
@@ -3263,10 +3263,10 @@ export function App() {
             <div className="mt-3 flex flex-wrap items-center gap-2 pb-1">
               {session ? (
                 <>
-                  <span className="rounded-full bg-[var(--gold)] px-3.5 py-1.5 font-display text-sm font-black text-[#3b1145]">
+                  <span className="rounded-full bg-[var(--gold)] px-3.5 py-1.5 font-display text-sm font-black text-white">
                     @{session.username}
                   </span>
-                  <span className="rounded-full bg-white/10 px-3 py-1.5 text-xs font-semibold">
+                  <span className="rounded-full bg-[#eef0ff] px-3 py-1.5 text-xs font-semibold">
                     {profile == null
                       ? t.verifyingSession
                       : profile.verified
@@ -3274,14 +3274,14 @@ export function App() {
                         : t.accountUnverified}
                   </span>
                   {profile && (
-                    <span className="rounded-full bg-white/10 px-3 py-1.5 text-xs font-semibold">
+                    <span className="rounded-full bg-[#eef0ff] px-3 py-1.5 text-xs font-semibold">
                       {t.accountCounts(profile.gigCount, profile.boughtCount, profile.soldCount)}
                     </span>
                   )}
                   <button
                     type="button"
                     onClick={logout}
-                    className="rounded-full border border-white/40 px-3.5 py-1.5 text-xs font-bold"
+                    className="rounded-full border border-[#a8c3de] px-3.5 py-1.5 text-xs font-bold"
                   >
                     {t.logout}
                   </button>
@@ -3292,7 +3292,7 @@ export function App() {
                     type="button"
                     onClick={() => void loginWithPi()}
                     disabled={loginBusy}
-                    className="rounded-full bg-[var(--gold)] px-4 py-2 font-display text-sm font-black text-[#3b1145] disabled:opacity-60"
+                    className="rounded-full bg-[var(--gold)] px-4 py-2 font-display text-sm font-black text-white disabled:opacity-60"
                   >
                     {loginBusy ? t.loggingIn : t.login}
                   </button>
@@ -3323,7 +3323,7 @@ export function App() {
                   href={PI_SANDBOX_URL}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-block rounded-full bg-[var(--gold)] px-4 py-2 font-display text-sm font-black text-[#3b1145]"
+                  className="inline-block rounded-full bg-[var(--gold)] px-4 py-2 font-display text-sm font-black text-white"
                 >
                   {t.openSandbox}
                 </a>
@@ -3365,13 +3365,13 @@ export function App() {
                 <p className="mt-2 text-base leading-relaxed text-[rgba(255,255,255,.82)]">{t.heroSubtitle}</p>
                 {stats.data && (
                   <div className="mt-4 flex flex-wrap gap-2 text-sm font-semibold">
-                    <span className="rounded-full bg-white/10 px-3 py-1.5">
+                    <span className="rounded-full bg-[#eef0ff] px-3 py-1.5">
                       {t.statGigs(stats.data.gigCount)}
                     </span>
-                    <span className="rounded-full bg-white/10 px-3 py-1.5">
+                    <span className="rounded-full bg-[#eef0ff] px-3 py-1.5">
                       {t.statCompleted(stats.data.completedCount)}
                     </span>
-                    <span className="rounded-full bg-white/10 px-3 py-1.5">
+                    <span className="rounded-full bg-[#eef0ff] px-3 py-1.5">
                       {t.statVolume(fmtPi(stats.data.volumePi))}
                     </span>
                   </div>
@@ -3381,7 +3381,7 @@ export function App() {
                     <button
                       type="button"
                       onClick={goOrders}
-                      className="inline-flex items-center gap-2 rounded-full bg-[var(--gold)] px-4 py-2 font-display text-sm font-black text-[#3b1145]"
+                      className="inline-flex items-center gap-2 rounded-full bg-[var(--gold)] px-4 py-2 font-display text-sm font-black text-white"
                     >
                       {t.viewMyOrders}
                       {actionCount > 0 && (
@@ -3393,7 +3393,7 @@ export function App() {
                     <button
                       type="button"
                       onClick={goMyGigs}
-                      className="inline-flex items-center gap-2 rounded-full border border-white/40 px-4 py-2 font-display text-sm font-black text-white"
+                      className="inline-flex items-center gap-2 rounded-full border border-[#533afd] px-4 py-2 font-display text-sm font-black text-[#533afd]"
                     >
                       {t.myGigsBtn}
                     </button>
@@ -3488,7 +3488,7 @@ export function App() {
         </header>
 
         <FavoritesProvider session={session} demo={demo}>
-        <main className="mx-auto max-w-5xl px-4 pb-28 pl-4 sm:pl-20 xl:pl-4">
+        <main className="mx-auto max-w-5xl px-4 pb-44 pl-4 sm:pb-28 sm:pl-20 xl:pl-4">
           {demo ? (
             <DemoMode onExit={exitDemo} />
           ) : profileUid != null ? (
@@ -3565,8 +3565,8 @@ export function App() {
             behind the browser's bottom bar. The footer is fixed and the
             main content carries pb-28, so the last card scrolls fully above
             it and is never hidden behind the footer or the browser chrome. */}
-        <footer className="fixed bottom-0 left-0 right-0 z-40 border-t border-white/10 bg-[#22104a] py-3 text-center">
-          <p className="font-display text-sm font-black text-white">
+        <footer className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#e3e8ee] bg-white py-3 text-center">
+          <p className="font-display text-sm font-black text-[#0d253d]">
             PiGigz <span className="text-[var(--gold)]">· Powered by Pi</span>
           </p>
         </footer>
@@ -3574,9 +3574,9 @@ export function App() {
         {!demo && (
         <nav
           aria-label="Main"
-          className="pg-glass fixed left-2 top-1/2 z-40 -translate-y-1/2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-lg"
+          className="pg-glass fixed inset-x-2 bottom-14 z-40 rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-lg sm:inset-x-auto sm:left-2 sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2"
         >
-          <div className="flex w-16 flex-col py-1">
+          <div className="flex flex-row py-1 sm:w-16 sm:flex-col">
             {(
               [
                 { key: "market", label: t.nav.market },
@@ -3595,7 +3595,7 @@ export function App() {
                   setProfileUid(null);
                   if (tab.key === "market") setSelectedGigId(null);
                 }}
-                className={`px-1 py-3 text-center font-display text-[10px] font-bold leading-tight sm:text-[11px] ${
+                className={`flex-1 px-1 py-3 text-center font-display text-[10px] font-bold leading-tight sm:flex-none sm:text-[11px] ${
                   view === tab.key && profileUid == null
                     ? "text-[var(--gold)]"
                     : "text-[var(--dim)]"
@@ -3655,8 +3655,8 @@ function GigRow({
           className="inline-block h-3 w-3 shrink-0 rounded-full"
           style={{ background: color }}
         />
-        <h3 className="font-display text-lg font-black text-white">{label}</h3>
-        <span className="rounded-full bg-[rgba(255,255,255,.14)] px-2 py-0.5 text-xs font-bold text-white/85">
+        <h3 className="font-display text-lg font-black text-[#0d253d]">{label}</h3>
+        <span className="rounded-full bg-[#eef0ff] px-2 py-0.5 text-xs font-bold text-[#64748d]">
           {count}
         </span>
         <span className="flex-1" />
@@ -3673,7 +3673,7 @@ function GigRow({
           type="button"
           aria-label={t.rowPrev}
           onClick={() => scrollBy(-1)}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[rgba(255,255,255,.35)] bg-[rgba(255,255,255,.12)] text-lg font-black text-white"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[#e3e8ee] bg-white text-lg font-black text-[#0d253d]"
         >
           {rtl ? "›" : "‹"}
         </button>
@@ -3681,7 +3681,7 @@ function GigRow({
           type="button"
           aria-label={t.rowNext}
           onClick={() => scrollBy(1)}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[rgba(255,255,255,.35)] bg-[rgba(255,255,255,.12)] text-lg font-black text-white"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[#e3e8ee] bg-white text-lg font-black text-[#0d253d]"
         >
           {rtl ? "‹" : "›"}
         </button>
@@ -3824,11 +3824,11 @@ function Market({
               aria-pressed={active}
               onClick={() => setCategory(active ? null : c.key)}
               className={`pg-glass-soft pg-chip3d overflow-hidden rounded-[var(--radius)] border text-center transition ${
-                active ? "border-[var(--gold)] shadow-md" : "border-[rgba(255,255,255,.35)]"
+                active ? "border-[var(--gold)] shadow-md" : "border-[#e3e8ee]"
               }`}
             >
               <CatTile category={c.key} className="h-16 w-full sm:h-20" size="sm" />
-              <span className="block py-2 font-display text-sm font-bold text-white sm:text-base">
+              <span className="block py-2 font-display text-sm font-bold text-[#0d253d] sm:text-base">
                 <span
                   aria-hidden="true"
                   className="me-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle"
@@ -3848,7 +3848,7 @@ function Market({
           onClick={() => setFavoritesOnly(false)}
           className={`rounded-full px-4 py-2 font-display text-sm font-bold ${
             !favoritesOnly
-              ? "bg-[var(--gold)] text-[#3b1145]"
+              ? "bg-[var(--gold)] text-white"
               : "border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
           }`}
         >
@@ -3860,7 +3860,7 @@ function Market({
           onClick={() => setFavoritesOnly(true)}
           className={`rounded-full px-4 py-2 font-display text-sm font-bold ${
             favoritesOnly
-              ? "bg-[var(--gold)] text-[#3b1145]"
+              ? "bg-[var(--gold)] text-white"
               : "border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
           }`}
         >
@@ -3920,7 +3920,7 @@ function Market({
             <button
               type="button"
               onClick={() => setFavoritesOnly(false)}
-              className="mt-5 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-bold text-[#3b1145]"
+              className="mt-5 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-bold text-white"
             >
               {t.showAll}
             </button>
@@ -3948,7 +3948,7 @@ function Market({
               <button
                 type="button"
                 onClick={onPublish}
-                className="mt-5 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-bold text-[#3b1145]"
+                className="mt-5 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-bold text-white"
               >
                 {t.publishFirst}
               </button>
@@ -3958,7 +3958,7 @@ function Market({
                   <button
                     type="button"
                     onClick={onTryDemo}
-                    className="mt-3 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-black text-[#3b1145]"
+                    className="mt-3 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-black text-white"
                   >
                     {t.demoTry}
                   </button>
@@ -4066,7 +4066,7 @@ function SuggestionsPanel({
                     onClick={() => setKind(opt.key)}
                     className={`rounded-full px-4 py-2 font-display text-sm font-bold ${
                       kind === opt.key
-                        ? "bg-[var(--gold)] text-[#3b1145]"
+                        ? "bg-[var(--gold)] text-white"
                         : "border border-[var(--border)] text-[var(--dim)]"
                     }`}
                   >
@@ -4091,7 +4091,7 @@ function SuggestionsPanel({
                     onClick={() => setRole(opt.key)}
                     className={`rounded-full px-4 py-2 font-display text-sm font-bold ${
                       role === opt.key
-                        ? "bg-[var(--gold)] text-[#3b1145]"
+                        ? "bg-[var(--gold)] text-white"
                         : "border border-[var(--border)] text-[var(--dim)]"
                     }`}
                   >
@@ -4122,7 +4122,7 @@ function SuggestionsPanel({
             <button
               type="submit"
               disabled={send.isPending || !body.trim()}
-              className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-black text-[#3b1145] disabled:opacity-60"
+              className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-black text-white disabled:opacity-60"
             >
               {send.isPending ? t.suggSending : t.suggSend}
             </button>
@@ -4310,7 +4310,7 @@ function SuggestionThreadView({
                 key={m.id}
                 className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed ${
                   m.mine
-                    ? "self-end bg-[var(--gold)] text-[#3b1145]"
+                    ? "self-end bg-[var(--gold)] text-white"
                     : "self-start border border-[var(--border)] bg-[var(--surface)]"
                 }`}
               >
@@ -4353,7 +4353,7 @@ function SuggestionThreadView({
             <button
               type="submit"
               disabled={reply.isPending || !draft.trim()}
-              className="shrink-0 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-black text-[#3b1145] disabled:opacity-60"
+              className="shrink-0 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-black text-white disabled:opacity-60"
             >
               {t.suggReply}
             </button>
@@ -5208,7 +5208,7 @@ function SellerStatsLine({ stats }: { stats: SellerStatsView }) {
       )}
       {stats.completedOrders > 0 && <span>· {t.sellerCompleted(stats.completedOrders)}</span>}
       {stats.verified && (
-        <span className="rounded-full bg-[var(--gold)] px-2 py-0.5 text-[11px] font-black text-[#3b1145]">
+        <span className="rounded-full bg-[var(--gold)] px-2 py-0.5 text-[11px] font-black text-white">
           ✓ {t.verifiedBadge}
         </span>
       )}
@@ -5517,7 +5517,7 @@ function GigCard({
             </span>
           )}
           {gig.sellerVerified && (
-            <span className="ms-1.5 rounded-full bg-[var(--gold)] px-2 py-0.5 text-[11px] font-black text-[#3b1145]">
+            <span className="ms-1.5 rounded-full bg-[var(--gold)] px-2 py-0.5 text-[11px] font-black text-white">
               ✓ {t.verifiedBadge}
             </span>
           )}
@@ -5552,7 +5552,7 @@ function GigCard({
           <button
             type="button"
             onClick={() => onOpen(gig.id)}
-            className="rounded-full bg-[var(--gold)] px-5 py-2.5 font-display text-base font-bold text-[#3b1145]"
+            className="rounded-full bg-[var(--gold)] px-5 py-2.5 font-display text-base font-bold text-white"
           >
             {t.orderNow}
           </button>
@@ -5762,7 +5762,7 @@ function GigDetail({
               </span>
             )}
             {gig.sellerVerified && (
-              <span className="ms-1.5 rounded-full bg-[var(--gold)] px-2 py-0.5 text-[11px] font-black text-[#3b1145]">
+              <span className="ms-1.5 rounded-full bg-[var(--gold)] px-2 py-0.5 text-[11px] font-black text-white">
                 ✓ {t.verifiedBadge}
               </span>
             )}
@@ -5859,7 +5859,7 @@ function GigDetail({
               <button
                 type="submit"
                 disabled={payStep != null}
-                className="w-full rounded-full bg-[var(--gold)] py-3.5 font-display text-lg font-black text-[#3b1145] disabled:opacity-60"
+                className="w-full rounded-full bg-[var(--gold)] py-3.5 font-display text-lg font-black text-[#0d253d] disabled:opacity-60"
               >
                 {t.payBtn(fmtPi(gig.pricePi))}
               </button>
@@ -6193,11 +6193,11 @@ function SellPanel({
                     aria-pressed={category === c.key}
                     onClick={() => setCategory(c.key)}
                     className={`overflow-hidden rounded-xl border bg-[rgba(255,255,255,.10)] ${
-                      category === c.key ? "border-[var(--gold)]" : "border-[rgba(255,255,255,.35)]"
+                      category === c.key ? "border-[var(--gold)]" : "border-[#e3e8ee]"
                     }`}
                   >
                     <CatTile category={c.key} className="h-12 w-full" size="sm" />
-                    <span className="block py-1.5 font-display text-sm font-bold text-white"><span aria-hidden="true" className="me-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle" style={{ background: CAT_DOT[c.key] }} />{t.cat[c.key]}</span>
+                    <span className="block py-1.5 font-display text-sm font-bold text-[#0d253d]"><span aria-hidden="true" className="me-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle" style={{ background: CAT_DOT[c.key] }} />{t.cat[c.key]}</span>
                   </button>
                 ))}
               </div>
@@ -6362,7 +6362,7 @@ function SellPanel({
                         }}
                         className={`rounded-full border px-4 py-2 font-display text-sm font-bold disabled:opacity-60 ${
                           confirmDeleteId === g.id
-                            ? "border-[var(--danger)] bg-[var(--danger)] text-[#3b1145]"
+                            ? "border-[var(--danger)] bg-[var(--danger)] text-white"
                             : "border-[var(--danger)] text-[var(--danger)]"
                         }`}
                       >
@@ -6470,7 +6470,7 @@ function JobsPanel({
             <button
               type="button"
               onClick={() => setShowForm(true)}
-              className="w-full rounded-full bg-[var(--gold)] py-3 font-display text-base font-black text-[#3b1145]"
+              className="w-full rounded-full bg-[var(--gold)] py-3 font-display text-base font-black text-white"
             >
               + {t.postJobTitle}
             </button>
@@ -6514,7 +6514,7 @@ function JobsPanel({
                       }`}
                     >
                       <CatTile category={c.key} className="h-12 w-full" size="sm" />
-                      <span className="block py-1.5 font-display text-sm font-bold text-white"><span aria-hidden="true" className="me-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle" style={{ background: CAT_DOT[c.key] }} />{t.cat[c.key]}</span>
+                      <span className="block py-1.5 font-display text-sm font-bold text-[#0d253d]"><span aria-hidden="true" className="me-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle" style={{ background: CAT_DOT[c.key] }} />{t.cat[c.key]}</span>
                     </button>
                   ))}
                 </div>
@@ -6572,7 +6572,7 @@ function JobsPanel({
               <button
                 type="submit"
                 disabled={createReq.isPending}
-                className="w-full rounded-full bg-[var(--gold)] py-3 font-display text-base font-black text-[#3b1145] disabled:opacity-60"
+                className="w-full rounded-full bg-[var(--gold)] py-3 font-display text-base font-black text-white disabled:opacity-60"
               >
                 {createReq.isPending ? t.postingJob : t.postJobBtn}
               </button>
@@ -6864,7 +6864,7 @@ function JobRequestCard({
                     type="button"
                     disabled={payStep != null}
                     onClick={() => void runAccept(o.id, o.pricePi)}
-                    className="mt-3 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display text-sm font-black text-[#3b1145] disabled:opacity-60"
+                    className="mt-3 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display text-sm font-black text-white disabled:opacity-60"
                   >
                     {t.acceptOfferBtn}
                   </button>
@@ -6944,7 +6944,7 @@ function JobRequestCard({
                   <button
                     type="submit"
                     disabled={createOffer.isPending}
-                    className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-[#3b1145] disabled:opacity-60"
+                    className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-white disabled:opacity-60"
                   >
                     {t.sendOfferBtn}
                   </button>
@@ -7022,7 +7022,7 @@ function OrdersPanel({
               onClick={() => setFilter(f.key)}
               className={`rounded-full px-4 py-2 font-display text-sm font-bold ${
                 filter === f.key
-                  ? "bg-[var(--gold)] text-[#3b1145]"
+                  ? "bg-[var(--gold)] text-white"
                   : "border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
               }`}
             >
@@ -7128,7 +7128,7 @@ function OrderChat({ order, session }: { order: Order; session: PiSession }) {
                 key={m.id}
                 className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed ${
                   m.mine
-                    ? "self-end bg-[var(--gold)] text-[#3b1145]"
+                    ? "self-end bg-[var(--gold)] text-white"
                     : "self-start border border-[var(--border)] bg-[var(--surface)]"
                 }`}
               >
@@ -7167,7 +7167,7 @@ function OrderChat({ order, session }: { order: Order; session: PiSession }) {
             <button
               type="submit"
               disabled={send.isPending || !draft.trim()}
-              className="shrink-0 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-black text-[#3b1145] disabled:opacity-60"
+              className="shrink-0 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-black text-white disabled:opacity-60"
             >
               {t.chatSend}
             </button>
@@ -7581,7 +7581,7 @@ function OrderCard({
                     setError(null);
                     deliver.mutate();
                   }}
-                  className="rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-bold text-[#3b1145] disabled:opacity-60"
+                  className="rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-bold text-white disabled:opacity-60"
                 >
                   {t.confirmDelivery}
                 </button>
@@ -7602,7 +7602,7 @@ function OrderCard({
                 <button
                   type="button"
                   onClick={() => setShowDeliver(true)}
-                  className="rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-bold text-[#3b1145]"
+                  className="rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-bold text-white"
                 >
                   {t.deliverBtn}
                 </button>
@@ -7698,7 +7698,7 @@ function OrderCard({
             <button
               type="submit"
               disabled={review.isPending}
-              className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-[#3b1145] disabled:opacity-60"
+              className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-white disabled:opacity-60"
             >
               {t.publishReview}
             </button>
@@ -7841,7 +7841,7 @@ function WalletPanel({
             {w.walletAddress ? (
               <>
                 <p
-                  className="mt-3 break-all rounded-xl bg-white/5 px-3 py-2 font-mono text-xs"
+                  className="mt-3 break-all rounded-xl bg-[#f6f9fc] px-3 py-2 font-mono text-xs"
                   dir="ltr"
                 >
                   {w.walletAddress}
@@ -8115,14 +8115,14 @@ function FreelancerProfile({
         <>
           <div className="mt-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5">
             <div className="flex flex-wrap items-center gap-4">
-              <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-[var(--gold)] font-display text-2xl font-black text-[#3b1145]">
+              <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-[var(--gold)] font-display text-2xl font-black text-white">
                 {(p.username ?? "?").slice(0, 1).toUpperCase()}
               </span>
               <div className="min-w-0">
                 <h2 className="font-display text-2xl font-black">@{p.username}</h2>
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                   {p.verifiedBadge && (
-                    <span className="rounded-full bg-[var(--gold)] px-2.5 py-1 text-[11px] font-black text-[#3b1145]">
+                    <span className="rounded-full bg-[var(--gold)] px-2.5 py-1 text-[11px] font-black text-white">
                       ✓ {t.verifiedBadge}
                     </span>
                   )}
@@ -8250,7 +8250,7 @@ function FreelancerProfile({
                           href={item.linkUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="rounded-full bg-[var(--gold)] px-3.5 py-1.5 font-display text-sm font-bold text-[#3b1145]"
+                          className="rounded-full bg-[var(--gold)] px-3.5 py-1.5 font-display text-sm font-bold text-white"
                         >
                           {t.visitWork}
                         </a>
@@ -8406,7 +8406,7 @@ function ProfileEditor({
       <button
         type="submit"
         disabled={update.isPending}
-        className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-black text-[#3b1145] disabled:opacity-60"
+        className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-black text-white disabled:opacity-60"
       >
         {t.saveProfile}
       </button>
@@ -8563,7 +8563,7 @@ function PortfolioEditForm({
         <button
           type="submit"
           disabled={save.isPending}
-          className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-[#3b1145] disabled:opacity-60"
+          className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-white disabled:opacity-60"
         >
           {t.saveWork}
         </button>
@@ -8701,7 +8701,7 @@ function PortfolioAddForm({ session, piUid }: { session: PiSession; piUid: strin
       <button
         type="submit"
         disabled={add.isPending}
-        className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-[#3b1145] disabled:opacity-60"
+        className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-white disabled:opacity-60"
       >
         {t.addWorkBtn}
       </button>
@@ -10022,7 +10022,7 @@ function DemoMode({ onExit }: { onExit: () => void }) {
           <button
             type="button"
             onClick={onExit}
-            className="shrink-0 rounded-full bg-[#3b1145] px-4 py-2.5 font-display text-sm font-black text-white"
+            className="shrink-0 rounded-full bg-[#1c1e54] px-4 py-2.5 font-display text-sm font-black text-white"
           >
             {t.demoExit}
           </button>
@@ -10091,9 +10091,9 @@ function DemoMode({ onExit }: { onExit: () => void }) {
 
       <nav
         aria-label="Demo"
-        className="pg-glass fixed left-2 top-1/2 z-40 -translate-y-1/2 rounded-2xl border-2 border-[var(--gold)] bg-[var(--surface)] shadow-lg"
+        className="pg-glass fixed inset-x-2 bottom-14 z-40 rounded-2xl border-2 border-[var(--gold)] bg-[var(--surface)] shadow-lg sm:inset-x-auto sm:left-2 sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2"
       >
-        <div className="flex w-16 flex-col py-1">
+        <div className="flex flex-row py-1 sm:w-16 sm:flex-col">
           {(
             [
               { key: "market", label: t.nav.market },
@@ -10112,7 +10112,7 @@ function DemoMode({ onExit }: { onExit: () => void }) {
                 setProfileUid(null);
                 if (tab.key === "market") setGigId(null);
               }}
-              className={`px-1 py-3 text-center font-display text-[10px] font-bold leading-tight sm:text-[11px] ${
+              className={`flex-1 px-1 py-3 text-center font-display text-[10px] font-bold leading-tight sm:flex-none sm:text-[11px] ${
                 view === tab.key && profileUid == null
                   ? "text-[var(--gold)]"
                   : "text-[var(--dim)]"
@@ -10494,7 +10494,7 @@ function DemoSuggestionsFab() {
                         key={m.id}
                         className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed ${
                           m.mine
-                            ? "self-end bg-[var(--gold)] text-[#3b1145]"
+                            ? "self-end bg-[var(--gold)] text-white"
                             : "self-start border border-[var(--border)] bg-[var(--surface)]"
                         }`}
                       >
@@ -10529,7 +10529,7 @@ function DemoSuggestionsFab() {
                     <button
                       type="submit"
                       disabled={!draft.trim()}
-                      className="shrink-0 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-black text-[#3b1145] disabled:opacity-60"
+                      className="shrink-0 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-black text-white disabled:opacity-60"
                     >
                       {t.suggReply}
                     </button>
@@ -10562,7 +10562,7 @@ function DemoSuggestionsFab() {
                             onClick={() => setKind(opt.key)}
                             className={`rounded-full px-4 py-2 font-display text-sm font-bold ${
                               kind === opt.key
-                                ? "bg-[var(--gold)] text-[#3b1145]"
+                                ? "bg-[var(--gold)] text-white"
                                 : "border border-[var(--border)] text-[var(--dim)]"
                             }`}
                           >
@@ -10587,7 +10587,7 @@ function DemoSuggestionsFab() {
                             onClick={() => setRole(opt.key)}
                             className={`rounded-full px-4 py-2 font-display text-sm font-bold ${
                               role === opt.key
-                                ? "bg-[var(--gold)] text-[#3b1145]"
+                                ? "bg-[var(--gold)] text-white"
                                 : "border border-[var(--border)] text-[var(--dim)]"
                             }`}
                           >
@@ -10612,7 +10612,7 @@ function DemoSuggestionsFab() {
                     <button
                       type="submit"
                       disabled={!body.trim()}
-                      className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-black text-[#3b1145] disabled:opacity-60"
+                      className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-black text-white disabled:opacity-60"
                     >
                       {t.suggSend}
                     </button>
@@ -10690,7 +10690,7 @@ function DemoSellNote({ onExit }: { onExit: () => void }) {
         <button
           type="button"
           onClick={onExit}
-          className="mt-4 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-black text-[#3b1145]"
+          className="mt-4 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-black text-white"
         >
           {t.demoExitToReal}
         </button>
@@ -10745,11 +10745,11 @@ function DemoMarket({
               aria-pressed={active}
               onClick={() => setCategory(active ? null : c.key)}
               className={`pg-glass-soft pg-chip3d overflow-hidden rounded-[var(--radius)] border text-center transition ${
-                active ? "border-[var(--gold)] shadow-md" : "border-[rgba(255,255,255,.35)]"
+                active ? "border-[var(--gold)] shadow-md" : "border-[#e3e8ee]"
               }`}
             >
               <CatTile category={c.key} className="h-16 w-full sm:h-20" size="sm" />
-              <span className="block py-2 font-display text-sm font-bold text-white sm:text-base">
+              <span className="block py-2 font-display text-sm font-bold text-[#0d253d] sm:text-base">
                 <span
                   aria-hidden="true"
                   className="me-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle"
@@ -10769,7 +10769,7 @@ function DemoMarket({
           onClick={() => setFavoritesOnly(false)}
           className={`rounded-full px-4 py-2 font-display text-sm font-bold ${
             !favoritesOnly
-              ? "bg-[var(--gold)] text-[#3b1145]"
+              ? "bg-[var(--gold)] text-white"
               : "border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
           }`}
         >
@@ -10781,7 +10781,7 @@ function DemoMarket({
           onClick={() => setFavoritesOnly(true)}
           className={`rounded-full px-4 py-2 font-display text-sm font-bold ${
             favoritesOnly
-              ? "bg-[var(--gold)] text-[#3b1145]"
+              ? "bg-[var(--gold)] text-white"
               : "border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
           }`}
         >
@@ -10837,7 +10837,7 @@ function DemoMarket({
             <button
               type="button"
               onClick={() => setFavoritesOnly(false)}
-              className="mt-5 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-bold text-[#3b1145]"
+              className="mt-5 rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-bold text-white"
             >
               {t.showAll}
             </button>
@@ -10979,7 +10979,7 @@ function DemoGigDetail({
             <span className="rounded-full bg-[var(--surface-alt)] px-3 py-1 text-xs font-bold">
               {gigCategoryLabel(shape, t)}
             </span>
-            <span className="rounded-full bg-[var(--gold)] px-3 py-1 text-xs font-black text-[#3b1145]">
+            <span className="rounded-full bg-[var(--gold)] px-3 py-1 text-xs font-black text-white">
               {t.demoNote}
             </span>
             <FavHeartBtn
@@ -11004,7 +11004,7 @@ function DemoGigDetail({
               {t.piAccountBadge}
             </span>
             {shape.sellerVerified && (
-              <span className="ms-1.5 rounded-full bg-[var(--gold)] px-2 py-0.5 text-[11px] font-black text-[#3b1145]">
+              <span className="ms-1.5 rounded-full bg-[var(--gold)] px-2 py-0.5 text-[11px] font-black text-white">
                 ✓ {t.verifiedBadge}
               </span>
             )}
@@ -11083,7 +11083,7 @@ function DemoGigDetail({
             <button
               type="submit"
               disabled={payStep != null}
-              className="w-full rounded-full bg-[var(--gold)] py-3.5 font-display text-lg font-black text-[#3b1145] disabled:opacity-60"
+              className="w-full rounded-full bg-[var(--gold)] py-3.5 font-display text-lg font-black text-[#0d253d] disabled:opacity-60"
             >
               {t.payBtn(fmtPi(gig.pricePi))}
             </button>
@@ -11244,7 +11244,7 @@ function DemoPortfolioForm({
       <div className="flex gap-2">
         <button
           type="submit"
-          className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-[#3b1145]"
+          className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-white"
         >
           {initial ? t.saveWork : t.addWorkBtn}
         </button>
@@ -11313,17 +11313,17 @@ function DemoProfile({
 
       <div className="mt-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5">
         <div className="flex flex-wrap items-center gap-4">
-          <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-[var(--gold)] font-display text-2xl font-black text-[#3b1145]">
+          <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-[var(--gold)] font-display text-2xl font-black text-white">
             {f.username.slice(0, 1).toUpperCase()}
           </span>
           <div className="min-w-0">
             <h2 className="font-display text-2xl font-black">@{f.username}</h2>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
-              <span className="rounded-full bg-[var(--gold)] px-2.5 py-1 text-[11px] font-black text-[#3b1145]">
+              <span className="rounded-full bg-[var(--gold)] px-2.5 py-1 text-[11px] font-black text-white">
                 {t.demoNote}
               </span>
               {verifiedBadge && (
-                <span className="rounded-full bg-[var(--gold)] px-2.5 py-1 text-[11px] font-black text-[#3b1145]">
+                <span className="rounded-full bg-[var(--gold)] px-2.5 py-1 text-[11px] font-black text-white">
                   ✓ {t.verifiedBadge}
                 </span>
               )}
@@ -11446,7 +11446,7 @@ function DemoProfile({
                       href={item.linkUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="rounded-full bg-[var(--gold)] px-3.5 py-1.5 font-display text-sm font-bold text-[#3b1145]"
+                      className="rounded-full bg-[var(--gold)] px-3.5 py-1.5 font-display text-sm font-bold text-white"
                     >
                       {t.visitWork}
                     </a>
@@ -11492,7 +11492,7 @@ function DemoProfile({
           <button
             type="button"
             onClick={() => setShowAdd(true)}
-            className="mt-3 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-bold text-[#3b1145]"
+            className="mt-3 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-bold text-white"
           >
             {t.addWorkTitle}
           </button>
@@ -11601,7 +11601,7 @@ function DemoJobs({
           <button
             type="button"
             onClick={() => setShowForm(true)}
-            className="w-full rounded-full bg-[var(--gold)] py-3 font-display text-base font-black text-[#3b1145]"
+            className="w-full rounded-full bg-[var(--gold)] py-3 font-display text-base font-black text-white"
           >
             + {t.postJobTitle}
           </button>
@@ -11648,7 +11648,7 @@ function DemoJobs({
                     aria-pressed={category === c.key}
                     onClick={() => setCategory(c.key)}
                     className={`overflow-hidden rounded-xl border bg-[rgba(255,255,255,.10)] ${
-                      category === c.key ? "border-[var(--gold)]" : "border-[rgba(255,255,255,.35)]"
+                      category === c.key ? "border-[var(--gold)]" : "border-[#e3e8ee]"
                     }`}
                   >
                     <CatTile category={c.key} className="h-12 w-full" size="sm" />
@@ -11711,7 +11711,7 @@ function DemoJobs({
             )}
             <button
               type="submit"
-              className="w-full rounded-full bg-[var(--gold)] py-3 font-display text-base font-black text-[#3b1145]"
+              className="w-full rounded-full bg-[var(--gold)] py-3 font-display text-base font-black text-white"
             >
               {t.postJobBtn}
             </button>
@@ -11942,7 +11942,7 @@ function DemoJobCard({
                   type="button"
                   disabled={payStep != null}
                   onClick={() => void runAccept(o)}
-                  className="mt-3 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display text-sm font-black text-[#3b1145] disabled:opacity-60"
+                  className="mt-3 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display text-sm font-black text-white disabled:opacity-60"
                 >
                   {t.acceptOfferBtn}
                 </button>
@@ -12007,7 +12007,7 @@ function DemoJobCard({
                 </div>
                 <button
                   type="submit"
-                  className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-[#3b1145]"
+                  className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-white"
                 >
                   {t.sendOfferBtn}
                 </button>
@@ -12058,7 +12058,7 @@ function DemoOrders({
     <section aria-label={t.nav.orders} className="mt-5">
       <h2 className="font-display text-2xl font-black">{t.ordersTitle}</h2>
       <p className="mt-1 leading-relaxed text-[var(--dim)]">{t.ordersSubtitle}</p>
-      <p className="mt-3 inline-block rounded-full bg-[var(--gold)] px-3 py-1 text-xs font-black text-[#3b1145]">
+      <p className="mt-3 inline-block rounded-full bg-[var(--gold)] px-3 py-1 text-xs font-black text-white">
         {t.demoNote} · @{DEMO_ME.username}
       </p>
 
@@ -12077,7 +12077,7 @@ function DemoOrders({
             onClick={() => setFilter(f.key)}
             className={`rounded-full px-4 py-2 font-display text-sm font-bold ${
               filter === f.key
-                ? "bg-[var(--gold)] text-[#3b1145]"
+                ? "bg-[var(--gold)] text-white"
                 : "border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
             }`}
           >
@@ -12160,7 +12160,7 @@ function DemoChat({
                   key={m.id}
                   className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed ${
                     mine
-                      ? "self-end bg-[var(--gold)] text-[#3b1145]"
+                      ? "self-end bg-[var(--gold)] text-white"
                       : "self-start border border-[var(--border)] bg-[var(--surface)]"
                   }`}
                 >
@@ -12195,7 +12195,7 @@ function DemoChat({
             <button
               type="submit"
               disabled={!draft.trim()}
-              className="shrink-0 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-black text-[#3b1145] disabled:opacity-60"
+              className="shrink-0 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-black text-white disabled:opacity-60"
             >
               {t.chatSend}
             </button>
@@ -12350,7 +12350,7 @@ function DemoOrderCard({
                       deliveredAt: now(),
                     })
                   }
-                  className="rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-bold text-[#3b1145] disabled:opacity-60"
+                  className="rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-bold text-white disabled:opacity-60"
                 >
                   {t.confirmDelivery}
                 </button>
@@ -12371,7 +12371,7 @@ function DemoOrderCard({
                 <button
                   type="button"
                   onClick={() => setShowDeliver(true)}
-                  className="rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-bold text-[#3b1145]"
+                  className="rounded-full bg-[var(--gold)] px-5 py-2.5 font-display font-bold text-white"
                 >
                   {t.deliverBtn}
                 </button>
@@ -12458,7 +12458,7 @@ function DemoOrderCard({
             />
             <button
               type="submit"
-              className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-[#3b1145]"
+              className="rounded-full bg-[var(--gold)] px-6 py-2.5 font-display font-bold text-white"
             >
               {t.publishReview}
             </button>
@@ -12500,7 +12500,7 @@ function DemoWallet({ orders }: { orders: DemoOrder[] }) {
     <section aria-label={t.nav.wallet} className="mt-5">
       <h2 className="font-display text-2xl font-black">{t.walletTitle}</h2>
       <p className="mt-1 leading-relaxed text-[var(--dim)]">{t.walletSubtitle}</p>
-      <p className="mt-3 inline-block rounded-full bg-[var(--gold)] px-3 py-1 text-xs font-black text-[#3b1145]">
+      <p className="mt-3 inline-block rounded-full bg-[var(--gold)] px-3 py-1 text-xs font-black text-white">
         {t.demoNote} · @{DEMO_ME.username}
       </p>
 
