@@ -23,5 +23,11 @@ export function otherNetwork(mode: PiNetworkMode): PiNetworkMode {
 }
 
 export function networkSwitchUrl(mode: PiNetworkMode, lang: string): string {
+  // Testnet login only completes inside Pi Sandbox (the Mainnet Pi Browser
+  // shell / PiNet reject Testnet-app authentication), so switching to
+  // Testnet must enter through the Sandbox app shell, not the raw
+  // deployment URL. Sandbox loads the registered development_url
+  // (pigigz-pqzk) framed with Testnet host info.
+  if (mode === "testnet") return "https://sandbox.minepi.com/mobile-app-ui/app/pigigz-bt8b";
   return `${NETWORK_URLS[mode]}/?lang=${encodeURIComponent(lang)}`;
 }

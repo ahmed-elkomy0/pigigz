@@ -3006,6 +3006,13 @@ export function App() {
   }, []);
 
   async function loginWithPi() {
+    // Testnet app outside Sandbox: Pi.authenticate always rejects with
+    // "Authentication failed" in the Mainnet Pi Browser shell / PiNet.
+    // Route straight to Sandbox where Testnet login completes.
+    if (NETWORK_MODE === "testnet" && !detectPiSandbox()) {
+      window.location.assign(PI_SANDBOX_URL);
+      return;
+    }
     setLoginError(null);
     setLoginSandboxHint(false);
     if (!window.Pi) {
