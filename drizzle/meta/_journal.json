@@ -92,6 +92,13 @@
       "when": 1797271375733,
       "tag": "0013_payment_receipt_times",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1798213749871,
+      "tag": "0014_security_hardening",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,5 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull, lt, ne, or } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { privileged } from "@space/privileged";
 import * as schema from "./schema";
@@ -90,7 +90,41 @@ const orderStatusEnum = z.enum([
   "delivered",
   "completed",
   "cancelled",
+  "disputed",
 ]);
+
+/**
+ * Simulation orders/payouts are LOCKED by default (security fix
+ * 2026-12-25): they only run when the operator explicitly sets
+ * PIGIGZ_ALLOW_SIMULATION=1 in the server env (local/Testnet demos).
+ * Production never sets it, so an unpaid simulated order can never be
+ * created there or reach a real payout.
+ */
+function simulationAllowed(): boolean {
+  return (
+    typeof process !== "undefined" &&
+    process.env?.PIGIGZ_ALLOW_SIMULATION === "1"
+  );
+}
+async function assertSimulationAllowed(ctx: Ctx): Promise<void> {
+  const cfg = await piConfig(ctx);
+  if (cfg.paymentsEnabled || !simulationAllowed())
+    throw new Error(
+      "الدفع الحقيقي بـ Pi مش مفعّل على السيرفر لسه، والطلبات التجريبية مقفولة.",
+    );
+}
+/** An order whose escrow payment Pi verified: the only kind that may pay out. */
+function isVerifiedPaidOrder(order: {
+  paymentStatus: string;
+  piPaymentId: string | null;
+  piTxid: string | null;
+}): boolean {
+  return (
+    order.paymentStatus === "completed" &&
+    Boolean(order.piPaymentId) &&
+    Boolean(order.piTxid)
+  );
+}
 
 /**
  * Identity as returned by the real Pi SDK on the client:
@@ -120,92 +154,72 @@ const piUserShape = z.object({
 /**
  * Verifies the Pi access token against the Pi Platform API (GET /v2/me with
  * the user's own token — this endpoint needs no app API key) and upserts the
- * local user row. When the Pi API cannot be reached from the server, the
- * SDK-issued identity is accepted but stored as unverified; a definitive
- * rejection from the Pi API (bad/expired token or a uid/username mismatch)
- * fails the call.
+ * local user row. FAIL-CLOSED (security fix 2026-12-25): any failure —
+ * bad/expired token, uid/username mismatch, non-2xx, or Pi API unreachable —
+ * rejects the call. Client-claimed identity is never accepted, so nobody can
+ * impersonate another user (incl. the admin) by claiming their name.
+ * Identity fields come from Pi's response, not the request body.
  */
 async function requirePiUser(
   ctx: Ctx,
   auth: PiAuth,
 ): Promise<{ id: number; piUid: string; username: string; verified: boolean }> {
-  let verified = false;
-  let walletAddress = auth.walletAddress ?? null;
+  let me: { uid?: string; username?: string; wallet_address?: string };
   try {
     const res = await fetch("https://api.minepi.com/v2/me", {
       headers: { Authorization: `Bearer ${auth.accessToken}` },
       signal: AbortSignal.timeout(8000),
     });
-    if (res.ok) {
-      const me = (await res.json()) as {
-        uid?: string;
-        username?: string;
-        wallet_address?: string;
-      };
-      if (me.uid !== auth.piUid || me.username !== auth.username) {
-        throw new Error("بيانات دخول Pi مش متطابقة. سجّل خروج وادخل تاني.");
-      }
-      verified = true;
-      if (!walletAddress && typeof me.wallet_address === "string" && me.wallet_address)
-        walletAddress = me.wallet_address;
-    } else if (res.status === 401 || res.status === 403) {
+    if (!res.ok)
       throw new Error("توكن Pi غير صالح أو انتهى. سجّل خروج وادخل تاني من Pi Browser.");
-    }
+    me = (await res.json()) as typeof me;
   } catch (e) {
-    if (e instanceof Error && (e.message.includes("Pi") || e.message.includes("توكن"))) {
-      throw e;
-    }
-    // Network failure reaching the Pi API: fall through with verified = false.
+    if (e instanceof Error && e.message.includes("توكن")) throw e;
+    throw new Error("تعذّر التحقق من حساب Pi دلوقتي. حاول تاني بعد شوية.");
   }
+  if (!me.uid || !me.username || me.uid !== auth.piUid || me.username !== auth.username)
+    throw new Error("بيانات دخول Pi مش متطابقة. سجّل خروج وادخل تاني.");
+  const piUid = me.uid;
+  const username = me.username;
+  const walletAddress =
+    typeof me.wallet_address === "string" && me.wallet_address
+      ? me.wallet_address
+      : null;
 
   const db = ctx.db<typeof schema>();
   const existing = await db
     .select()
     .from(schema.users)
-    .where(eq(schema.users.piUid, auth.piUid))
+    .where(eq(schema.users.piUid, piUid))
     .limit(1);
   const now = new Date();
   if (existing[0]) {
     await db
       .update(schema.users)
-      .set({
-        username: auth.username,
-        verified: verified ? 1 : existing[0].verified,
-        // Single wallet (2026-12-01): login never touches the stored payout
-        // wallet — it is only set/replaced/cleared by the user's own
-        // save/remove actions, so an edit or a removal can never be
-        // silently undone by the Pi-auth address. A brand-new user still
-        // gets the Pi-auth address on first insert (see below).
-        lastLoginAt: now,
-      })
+      .set({ username, verified: 1, lastLoginAt: now })
       .where(eq(schema.users.id, existing[0].id));
-    return {
-      id: existing[0].id,
-      piUid: auth.piUid,
-      username: auth.username,
-      verified: verified || existing[0].verified === 1,
-    };
+    return { id: existing[0].id, piUid, username, verified: true };
   }
   const inserted = await db
     .insert(schema.users)
     .values({
-      piUid: auth.piUid,
-      username: auth.username,
+      piUid,
+      username,
       walletAddress,
-      verified: verified ? 1 : 0,
+      verified: 1,
       createdAt: now,
       lastLoginAt: now,
     })
     .returning({ id: schema.users.id });
   const row = inserted[0];
   if (!row) throw new Error("piLogin: insert returned no rows");
-  return { id: row.id, piUid: auth.piUid, username: auth.username, verified };
+  return { id: row.id, piUid, username, verified: true };
 }
 
 /**
  * Loads an order and checks the caller is one of its two parties (buyer or
- * seller). Pre-login legacy orders (both uids null) stay manageable by any
- * signed-in user, matching the rest of the marketplace's legacy handling.
+ * seller). Ownerless legacy orders (null uid) are manageable by NOBODY —
+ * a null owner never matches a caller (IDOR fix 2026-12-25).
  */
 async function loadOrderParty(
   ctx: Ctx,
@@ -220,8 +234,8 @@ async function loadOrderParty(
     .limit(1);
   const order = rows[0];
   if (!order) throw new Error("الطلب مش موجود");
-  const isBuyer = !order.buyerPiUid || order.buyerPiUid === user.piUid;
-  const isSeller = !order.sellerPiUid || order.sellerPiUid === user.piUid;
+  const isBuyer = order.buyerPiUid != null && order.buyerPiUid === user.piUid;
+  const isSeller = order.sellerPiUid != null && order.sellerPiUid === user.piUid;
   if (!isBuyer && !isSeller)
     throw new Error("الشات والطلب ده متاحين لأطراف الطلب بس");
   return { order, isBuyer, isSeller };
@@ -585,6 +599,14 @@ async function fulfillIntent(
     throw new Error("الدفعة دي اتحوّلت لطلب قبل كده");
   if (!intent.piPaymentId)
     throw new Error("الدفعة لسه مفيهاش معرّف دفع من Pi");
+  // Replay guard: one Pi payment can only ever produce one order
+  // (unique index on orders.pi_payment_id backs this up in the DB).
+  const existingOrder = await db
+    .select({ id: schema.orders.id })
+    .from(schema.orders)
+    .where(eq(schema.orders.piPaymentId, intent.piPaymentId))
+    .limit(1);
+  if (existingOrder[0]) return { orderId: existingOrder[0].id };
 
   const orderValues = {
     buyerName: intent.buyerName,
@@ -802,8 +824,21 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
       .limit(1);
     const order = rows[0];
     if (!order || order.status !== "completed") return;
-    if (order.payoutStatus === "completed" || order.payoutStatus === "simulated")
+    if (order.payoutStatus === "completed") return;
+    if (order.payoutStatus === "simulated" && simulationAllowed()) return;
+    // Payout ONLY for a Pi-verified paid order (or an explicitly allowed
+    // simulation). Simulated/unpaid/legacy orders can never reach payout.
+    const simOrder = order.paymentStatus === "simulated" && simulationAllowed();
+    if (!isVerifiedPaidOrder(order) && !simOrder) {
+      await db
+        .update(schema.orders)
+        .set({
+          payoutStatus: "failed",
+          payoutError: payoutErrorCode("pi_payments_disabled"),
+        })
+        .where(eq(schema.orders.id, orderId));
       return;
+    }
     if (!order.sellerPiUid) {
       await db
         .update(schema.orders)
@@ -825,8 +860,17 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
 
     const cfg = await piConfig(ctx);
     if (!cfg.paymentsEnabled) {
-      // Whole app is in the labeled Testnet simulation: release is instant
-      // and simulated, exactly as before this change.
+      if (!simOrder) {
+        await db
+          .update(schema.orders)
+          .set({
+            payoutStatus: "pending",
+            payoutError: payoutErrorCode("payout_pending_seed"),
+          })
+          .where(eq(schema.orders.id, orderId));
+        return;
+      }
+      // Explicitly allowed simulation only: release is instant/simulated.
       await db
         .update(schema.orders)
         .set({
@@ -869,6 +913,22 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
     // payout id makes every retry resume instead of creating a duplicate).
     let payoutId = order.payoutId;
     if (!payoutId) {
+      // Atomic claim: only one concurrent caller may create the payout.
+      const claimed = await db
+        .update(schema.orders)
+        .set({ payoutStatus: "pending", payoutError: null })
+        .where(
+          and(
+            eq(schema.orders.id, orderId),
+            isNull(schema.orders.payoutId),
+            or(
+              isNull(schema.orders.payoutStatus),
+              eq(schema.orders.payoutStatus, "failed"),
+            ),
+          ),
+        )
+        .returning({ id: schema.orders.id });
+      if (!claimed[0]) return; // another caller is creating/resuming it
       const created = await piApi(ctx, "/payments", {
         method: "POST",
         body: {
@@ -921,6 +981,27 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
     // (privileged handler — the wallet seed never leaves it).
     let payoutTxid = order.payoutTxid;
     if (!payoutTxid) {
+      // Atomic submit claim (stale submitted-without-txid >10min reclaimable).
+      const staleBefore = new Date(Date.now() - 10 * 60 * 1000);
+      const claimed = await db
+        .update(schema.orders)
+        .set({ payoutStatus: "submitted", payoutSubmittedAt: new Date() })
+        .where(
+          and(
+            eq(schema.orders.id, orderId),
+            isNull(schema.orders.payoutTxid),
+            or(
+              eq(schema.orders.payoutStatus, "pending"),
+              eq(schema.orders.payoutStatus, "failed"),
+              and(
+                eq(schema.orders.payoutStatus, "submitted"),
+                lt(schema.orders.payoutSubmittedAt, staleBefore),
+              ),
+            ),
+          ),
+        )
+        .returning({ id: schema.orders.id });
+      if (!claimed[0]) return; // another caller is submitting it
       const submitted = await ctx.executePrivileged(privileged.piSubmitPayout, {
         destination,
         amountPi: order.sellerNetPi,
@@ -1269,7 +1350,7 @@ export const Actions = {
         .limit(1);
       const gig = rows[0];
       if (!gig) throw new Error("الخدمة دي مش موجودة");
-      if (gig.sellerPiUid && gig.sellerPiUid !== user.piUid)
+      if (gig.sellerPiUid !== user.piUid)
         throw new Error("الخدمة دي مش بتاعتك، فمينفعش تغيّر حالتها");
       await db
         .update(schema.gigs)
@@ -1311,7 +1392,7 @@ export const Actions = {
       const gig = rows[0];
       if (!gig) throw new Error("الخدمة دي مش موجودة");
       if (gig.status === "deleted") throw new Error("الخدمة دي اتمسحت خلاص");
-      if (gig.sellerPiUid && gig.sellerPiUid !== user.piUid)
+      if (gig.sellerPiUid !== user.piUid)
         throw new Error("الخدمة دي مش بتاعتك، فمينفعش تعدّلها");
       await db
         .update(schema.gigs)
@@ -1352,7 +1433,7 @@ export const Actions = {
         .limit(1);
       const gig = rows[0];
       if (!gig) throw new Error("الخدمة دي مش موجودة");
-      if (gig.sellerPiUid && gig.sellerPiUid !== user.piUid)
+      if (gig.sellerPiUid !== user.piUid)
         throw new Error("الخدمة دي مش بتاعتك، فمينفعش تمسحها");
       await db
         .update(schema.gigs)
@@ -1365,7 +1446,7 @@ export const Actions = {
 
   createOrder: defineAction({
     description:
-      "Simulation fallback used only while the server has no Pi API key configured: creates an order for the authenticated Pi buyer after the labeled Testnet payment simulation; the amount is held in escrow and the 10% commission and seller net are computed server-side. When PI_NETWORK_API_KEY is set, orders go through preparePayment → Pi.createPayment → approvePayment → completePayment instead.",
+      "Simulation fallback, LOCKED unless PIGIGZ_ALLOW_SIMULATION=1 is set server-side (never in production): creates an order for the authenticated Pi buyer after the labeled Testnet payment simulation; the amount is held in escrow and the 10% commission and seller net are computed server-side. When PI_NETWORK_API_KEY is set, orders go through preparePayment → Pi.createPayment → approvePayment → completePayment instead.",
     request: z.object({
       auth: piAuthShape,
       gigId: z.number().int().positive(),
@@ -1378,7 +1459,9 @@ export const Actions = {
       commissionPi: z.number(),
       sellerNetPi: z.number(),
     }),
+    privileged: [privileged.piConfig],
     async handler(ctx, args) {
+      await assertSimulationAllowed(ctx);
       const user = await requirePiUser(ctx, args.auth);
       const db = ctx.db<typeof schema>();
       const gigRows = await db
@@ -1389,7 +1472,8 @@ export const Actions = {
       const gig = gigRows[0];
       if (!gig) throw new Error("الخدمة دي مش موجودة");
       if (gig.status !== "active") throw new Error("الخدمة دي متوقفة مؤقتًا ومش متاحة للطلب");
-      if (gig.sellerPiUid && gig.sellerPiUid === user.piUid)
+      if (!gig.sellerPiUid) throw new Error("الخدمة دي قديمة ومش مربوطة بحساب Pi");
+      if (gig.sellerPiUid === user.piUid)
         throw new Error("مينفعش تطلب خدمتك إنت");
       const amountPi = roundPi(gig.pricePi);
       const commissionPi = roundPi(amountPi * COMMISSION_RATE);
@@ -1431,23 +1515,29 @@ export const Actions = {
 
   listOrders: defineAction({
     description:
-      "Lists all orders with their gig, buyer and seller Pi identities, escrow amounts, status, and whether a review was left, newest first.",
+      "Lists ONLY the signed-in user's own orders (as buyer or seller; admin sees all for disputes), newest first. Order briefs/identities are never public.",
     request: z.object({
+      auth: piAuthShape,
       limit: z.number().int().positive().max(100).default(50),
     }),
     response: z.object({ orders: z.array(orderShape) }),
     async handler(ctx, args): Promise<{ orders: z.infer<typeof orderShape>[] }> {
+      const user = await requirePiUser(ctx, args.auth);
       const db = ctx.db<typeof schema>();
-      const [orderRows, gigRows, reviewRows, messageRows] = await Promise.all([
-        db
-          .select()
-          .from(schema.orders)
-          .orderBy(desc(schema.orders.id))
-          .limit(args.limit),
+      const [allOrderRows, gigRows, reviewRows, messageRows] = await Promise.all([
+        db.select().from(schema.orders).orderBy(desc(schema.orders.id)),
         db.select().from(schema.gigs),
         db.select().from(schema.reviews),
         db.select().from(schema.messages),
       ]);
+      const orderRows = allOrderRows
+        .filter(
+          (o) =>
+            isAdminUser(user) ||
+            o.buyerPiUid === user.piUid ||
+            o.sellerPiUid === user.piUid,
+        )
+        .slice(0, args.limit);
       const gigById = new Map(gigRows.map((g) => [g.id, g]));
       const reviewedOrderIds = new Set(reviewRows.map((r) => r.orderId));
       return {
@@ -1514,7 +1604,7 @@ export const Actions = {
         .limit(1);
       const order = rows[0];
       if (!order) throw new Error("الطلب مش موجود");
-      if (order.sellerPiUid && order.sellerPiUid !== user.piUid)
+      if (order.sellerPiUid !== user.piUid)
         throw new Error("التسليم بيتم من حساب الفريلانسر صاحب الخدمة بس");
       if (order.status !== "awaiting_delivery")
         throw new Error("الطلب ده اتسلّم أو اتقفل قبل كده");
@@ -1531,10 +1621,12 @@ export const Actions = {
         throw new Error(
           "لازم تحفظ عنوان محفظتك الأول من تبويب المحفظة عشان تقدر تسلّم الشغل",
         );
-      await db
+      const delivered = await db
         .update(schema.orders)
         .set({ status: "delivered", deliveryNote: args.deliveryNote, deliveredAt: new Date() })
-        .where(eq(schema.orders.id, args.orderId));
+        .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, "awaiting_delivery")))
+        .returning({ id: schema.orders.id });
+      if (!delivered[0]) throw new Error("الطلب ده اتسلّم أو اتقفل قبل كده");
       await notify(ctx, {
         userPiUid: order.buyerPiUid,
         kind: "delivery",
@@ -1574,10 +1666,12 @@ export const Actions = {
         .limit(1);
       const order = rows[0];
       if (!order) throw new Error("الطلب مش موجود");
-      if (order.buyerPiUid && order.buyerPiUid !== user.piUid)
+      if (order.buyerPiUid !== user.piUid)
         throw new Error("الاعتماد بيتم من حساب العميل صاحب الطلب بس");
       if (order.status !== "delivered")
         throw new Error("لازم الفريلانسر يسلّم الشغل الأول قبل الاعتماد");
+      if (!isVerifiedPaidOrder(order) && !(order.paymentStatus === "simulated" && simulationAllowed()))
+        throw new Error("الطلب ده مش مدفوع ومتأكد منه عند Pi، فمينفعش يتحرّر له دفع");
       // First-3-orders promo: count the seller's completed orders BEFORE
       // this approval — this order is still "delivered", so it isn't
       // counted, and cancelled or never-completed orders don't count
@@ -1601,7 +1695,7 @@ export const Actions = {
           sellerNetPi = order.amountPi;
         }
       }
-      await db
+      const approved = await db
         .update(schema.orders)
         .set({
           status: "completed",
@@ -1609,7 +1703,9 @@ export const Actions = {
           commissionPi,
           sellerNetPi,
         })
-        .where(eq(schema.orders.id, args.orderId));
+        .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, "delivered")))
+        .returning({ id: schema.orders.id });
+      if (!approved[0]) throw new Error("الطلب ده اتعتمد أو اتقفل قبل كده");
       // Release the escrow: app_to_user payout to the freelancer (net of
       // the commission — 0% for the first 3 completed orders, 10% after).
       // Runs server-side only; failures are recorded on the order's payout
@@ -1719,14 +1815,83 @@ export const Actions = {
         .limit(1);
       const order = rows[0];
       if (!order) throw new Error("الطلب مش موجود");
-      if (order.buyerPiUid && order.buyerPiUid !== user.piUid)
+      if (order.buyerPiUid !== user.piUid)
         throw new Error("الإلغاء بيتم من حساب العميل صاحب الطلب بس");
       if (order.status !== "awaiting_delivery")
         throw new Error("الطلب ده مينفعش يتلغي دلوقتي");
-      await db
+      // Paid escrow is never silently "cancelled": it goes to disputed
+      // (refund-pending) for admin resolution, payout stays blocked.
+      const nextStatus = isVerifiedPaidOrder(order) ? "disputed" : "cancelled";
+      const cancelled = await db
         .update(schema.orders)
-        .set({ status: "cancelled" })
-        .where(eq(schema.orders.id, args.orderId));
+        .set({ status: nextStatus })
+        .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, "awaiting_delivery")))
+        .returning({ id: schema.orders.id });
+      if (!cancelled[0]) throw new Error("الطلب ده مينفعش يتلغي دلوقتي");
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  disputeOrder: defineAction({
+    description:
+      "Either party of a paid order opens a dispute (e.g. buyer will not approve delivery, or seller did not deliver): escrow stays locked, payout blocked, until the admin resolves it.",
+    request: z.object({ auth: piAuthShape, orderId: z.number().int().positive() }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const user = await requirePiUser(ctx, args.auth);
+      const { order } = await loadOrderParty(ctx, user, args.orderId);
+      if (order.status !== "awaiting_delivery" && order.status !== "delivered")
+        throw new Error("الطلب ده مش في حالة تسمح بفتح نزاع");
+      const disputed = await ctx.db<typeof schema>()
+        .update(schema.orders)
+        .set({ status: "disputed" })
+        .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, order.status)))
+        .returning({ id: schema.orders.id });
+      if (!disputed[0]) throw new Error("حالة الطلب اتغيرت، حدّث الصفحة وحاول تاني");
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  resolveDispute: defineAction({
+    description:
+      "Admin only: resolves a disputed order — release_to_seller completes it and runs the verified payout; refund_to_buyer cancels it and marks the refund pending (executed from the app wallet when payouts are enabled; never automatic here).",
+    request: z.object({
+      auth: piAuthShape,
+      orderId: z.number().int().positive(),
+      outcome: z.enum(["release_to_seller", "refund_to_buyer"]),
+    }),
+    response: okResponse,
+    privileged: [
+      privileged.piConfig,
+      privileged.piApi,
+      privileged.piSubmitPayout,
+      privileged.verifyPayoutTx,
+    ],
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const user = await requirePiUser(ctx, args.auth);
+      if (!isAdminUser(user)) throw new Error("حل النزاعات من صلاحيات الأدمن بس");
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId)).limit(1);
+      const order = rows[0];
+      if (!order) throw new Error("الطلب مش موجود");
+      if (order.status !== "disputed") throw new Error("الطلب ده مش في نزاع");
+      if (args.outcome === "release_to_seller") {
+        if (!isVerifiedPaidOrder(order)) throw new Error("الطلب ده مش مدفوع ومتأكد منه عند Pi");
+        const done = await db.update(schema.orders)
+          .set({ status: "completed", completedAt: new Date() })
+          .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, "disputed")))
+          .returning({ id: schema.orders.id });
+        if (!done[0]) throw new Error("حالة الطلب اتغيرت");
+        await attemptPayout(ctx, args.orderId);
+      } else {
+        const done = await db.update(schema.orders)
+          .set({ status: "cancelled", payoutStatus: "failed", payoutError: "refund_pending_admin" })
+          .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, "disputed")))
+          .returning({ id: schema.orders.id });
+        if (!done[0]) throw new Error("حالة الطلب اتغيرت");
+      }
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -1752,7 +1917,7 @@ export const Actions = {
         .limit(1);
       const order = rows[0];
       if (!order) throw new Error("الطلب مش موجود");
-      if (order.buyerPiUid && order.buyerPiUid !== user.piUid)
+      if (order.buyerPiUid !== user.piUid)
         throw new Error("التقييم بيتم من حساب العميل صاحب الطلب بس");
       if (order.status !== "completed")
         throw new Error("التقييم بيكون بعد اكتمال الطلب");
@@ -2744,7 +2909,7 @@ export const Actions = {
         .limit(1);
       const req = rows[0];
       if (!req) throw new Error("طلب الشغل مش موجود");
-      if (req.buyerPiUid && req.buyerPiUid !== user.piUid)
+      if (req.buyerPiUid !== user.piUid)
         throw new Error("طلب الشغل ده مش بتاعك");
       if (req.status !== "open") throw new Error("الطلب ده مش مفتوح دلوقتي");
       await db
@@ -2839,7 +3004,8 @@ export const Actions = {
       const req = reqRows[0];
       if (!req) throw new Error("طلب الشغل مش موجود");
       if (req.status !== "open") throw new Error("طلب الشغل ده اتقفل ومش بيقبل عروض");
-      if (req.buyerPiUid && req.buyerPiUid === user.piUid)
+      if (!req.buyerPiUid) throw new Error("طلب الشغل ده قديم ومش مربوط بحساب Pi");
+      if (req.buyerPiUid === user.piUid)
         throw new Error("مينفعش تقدّم عرض على طلب الشغل بتاعك");
       const result = await db
         .insert(schema.offers)
@@ -2872,7 +3038,7 @@ export const Actions = {
 
   acceptOffer: defineAction({
     description:
-      "Simulation fallback used only while the server has no Pi API key configured: the job request's owner accepts an offer after the labeled Testnet payment simulation, creating an escrow order at the offer price with the same 10% commission, marking the request awarded and the other offers rejected. When PI_NETWORK_API_KEY is set, acceptance goes through the real Pi payment actions instead.",
+      "Simulation fallback, LOCKED unless PIGIGZ_ALLOW_SIMULATION=1 is set server-side (never in production): the job request's owner accepts an offer after the labeled Testnet payment simulation, creating an escrow order at the offer price with the same 10% commission, marking the request awarded and the other offers rejected. When PI_NETWORK_API_KEY is set, acceptance goes through the real Pi payment actions instead.",
     request: z.object({ auth: piAuthShape, offerId: z.number().int().positive() }),
     response: z.object({
       orderId: z.number(),
@@ -2881,7 +3047,9 @@ export const Actions = {
       commissionPi: z.number(),
       sellerNetPi: z.number(),
     }),
+    privileged: [privileged.piConfig],
     async handler(ctx, args) {
+      await assertSimulationAllowed(ctx);
       const user = await requirePiUser(ctx, args.auth);
       const db = ctx.db<typeof schema>();
       const offerRows = await db
@@ -2899,9 +3067,10 @@ export const Actions = {
         .limit(1);
       const req = reqRows[0];
       if (!req) throw new Error("طلب الشغل مش موجود");
-      if (req.buyerPiUid && req.buyerPiUid !== user.piUid)
+      if (req.buyerPiUid !== user.piUid)
         throw new Error("قبول العرض بيتم من حساب العميل صاحب طلب الشغل بس");
       if (req.status !== "open") throw new Error("طلب الشغل ده اتقفل قبل كده");
+      if (!offer.sellerPiUid) throw new Error("العرض ده قديم ومش مربوط بحساب Pi");
       const amountPi = roundPi(offer.pricePi);
       const commissionPi = roundPi(amountPi * COMMISSION_RATE);
       const sellerNetPi = roundPi(amountPi - commissionPi);
@@ -3186,7 +3355,8 @@ export const Actions = {
         if (!gig) throw new Error("الخدمة دي مش موجودة");
         if (gig.status !== "active")
           throw new Error("الخدمة دي متوقفة مؤقتًا ومش متاحة للطلب");
-        if (gig.sellerPiUid && gig.sellerPiUid === user.piUid)
+        if (!gig.sellerPiUid) throw new Error("الخدمة دي قديمة ومش مربوطة بحساب Pi");
+        if (gig.sellerPiUid === user.piUid)
           throw new Error("مينفعش تطلب خدمتك إنت");
         amountPi = roundPi(gig.pricePi);
         sellerPiUid = gig.sellerPiUid;
@@ -3210,9 +3380,10 @@ export const Actions = {
           .limit(1);
         const req = reqRows[0];
         if (!req) throw new Error("طلب الشغل مش موجود");
-        if (req.buyerPiUid && req.buyerPiUid !== user.piUid)
+        if (req.buyerPiUid !== user.piUid)
           throw new Error("قبول العرض بيتم من حساب العميل صاحب طلب الشغل بس");
         if (req.status !== "open") throw new Error("طلب الشغل ده اتقفل قبل كده");
+        if (!offer.sellerPiUid) throw new Error("العرض ده قديم ومش مربوط بحساب Pi");
         amountPi = roundPi(offer.pricePi);
         sellerPiUid = offer.sellerPiUid;
         offerId = offer.id;
@@ -3291,10 +3462,27 @@ export const Actions = {
       if (roundPi(payment.amount) !== intent.amountPi)
         throw new Error("مبلغ الدفعة في Pi مش متطابق مع مبلغ الطلب");
       const metaIntent = payment.metadata?.intentId;
-      if (metaIntent != null && Number(metaIntent) !== intent.id)
+      if (metaIntent == null || Number(metaIntent) !== intent.id)
         throw new Error("بيانات الدفعة في Pi مش متطابقة مع الطلب");
       if (payment.status.cancelled || payment.status.user_cancelled)
         throw new Error("الدفعة اتلغت من محفظة Pi");
+      // Replay: this Pi payment must not belong to any other intent/order.
+      const [otherIntent, otherOrder] = await Promise.all([
+        db.select({ id: schema.paymentIntents.id }).from(schema.paymentIntents)
+          .where(and(eq(schema.paymentIntents.piPaymentId, args.paymentId), ne(schema.paymentIntents.id, intent.id))).limit(1),
+        db.select({ id: schema.orders.id }).from(schema.orders)
+          .where(eq(schema.orders.piPaymentId, args.paymentId)).limit(1),
+      ]);
+      if (otherIntent[0] || otherOrder[0])
+        throw new Error("الدفعة دي مستخدمة في طلب تاني قبل كده");
+      // Atomic claim of the payment id on this intent.
+      const claimed = await db
+        .update(schema.paymentIntents)
+        .set({ piPaymentId: args.paymentId })
+        .where(and(eq(schema.paymentIntents.id, intent.id),
+          or(isNull(schema.paymentIntents.piPaymentId), eq(schema.paymentIntents.piPaymentId, args.paymentId))))
+        .returning({ id: schema.paymentIntents.id });
+      if (!claimed[0]) throw new Error("معرّف الدفعة مش متطابق مع نية الدفع");
 
       if (!payment.status.developer_approved) {
         await piApi(ctx, `/payments/${encodeURIComponent(args.paymentId)}/approve`, {
@@ -3359,20 +3547,38 @@ export const Actions = {
       if (intent.piPaymentId && intent.piPaymentId !== args.paymentId)
         throw new Error("معرّف الدفعة مش متطابق مع نية الدفع");
 
+      if (payment.direction !== "user_to_app")
+        throw new Error("اتجاه الدفعة مش من العميل للتطبيق");
       if (payment.user_uid !== user.piUid)
         throw new Error("هوية الدافع في Pi مش متطابقة مع حسابك");
       if (roundPi(payment.amount) !== intent.amountPi)
         throw new Error("مبلغ الدفعة في Pi مش متطابق مع مبلغ الطلب");
+      const metaIntent = payment.metadata?.intentId;
+      if (metaIntent == null || Number(metaIntent) !== intent.id)
+        throw new Error("بيانات الدفعة في Pi مش متطابقة مع الطلب");
+      if (payment.status.cancelled || payment.status.user_cancelled)
+        throw new Error("الدفعة اتلغت من محفظة Pi");
       if (!payment.status.developer_approved && !payment.status.developer_completed)
         throw new Error("الدفعة لسه متوافقش عليها من السيرفر");
-      if (payment.transaction?.txid && payment.transaction.txid !== args.txid)
+      if (payment.transaction?.txid !== args.txid)
         throw new Error("رقم عملية البلوكتشين مش متطابق مع الدفعة");
+      const [otherIntent, otherOrder] = await Promise.all([
+        db.select({ id: schema.paymentIntents.id }).from(schema.paymentIntents)
+          .where(and(or(eq(schema.paymentIntents.piPaymentId, args.paymentId), eq(schema.paymentIntents.piTxid, args.txid)), ne(schema.paymentIntents.id, intent.id))).limit(1),
+        db.select({ id: schema.orders.id }).from(schema.orders)
+          .where(or(eq(schema.orders.piPaymentId, args.paymentId), eq(schema.orders.piTxid, args.txid))).limit(1),
+      ]);
+      if (otherIntent[0] || otherOrder[0])
+        throw new Error("الدفعة دي مستخدمة في طلب تاني قبل كده");
 
       if (!payment.status.developer_completed) {
         await piApi(ctx, `/payments/${encodeURIComponent(args.paymentId)}/complete`, {
           method: "POST",
           body: { txid: args.txid },
         });
+        const after = await getPiPayment(ctx, args.paymentId);
+        if (!after.status.developer_completed || after.transaction?.txid !== args.txid)
+          throw new Error("Pi لم يؤكد اكتمال الدفعة بعد");
       }
       const freshRows = await db
         .select()
@@ -3429,7 +3635,6 @@ export const Actions = {
           .update(schema.paymentIntents)
           .set({
             status: args.reason === "cancelled" ? "cancelled" : "failed",
-            piPaymentId: args.paymentId ?? intent.piPaymentId,
           })
           .where(eq(schema.paymentIntents.id, intent.id));
       }
@@ -3478,8 +3683,19 @@ export const Actions = {
         .where(eq(schema.paymentIntents.piPaymentId, args.paymentId))
         .limit(1);
       const intent = intentRows[0];
+      if (intent) {
+        const metaIntent = payment.metadata?.intentId;
+        if (
+          intent.buyerPiUid !== user.piUid ||
+          payment.direction !== "user_to_app" ||
+          roundPi(payment.amount) !== intent.amountPi ||
+          metaIntent == null ||
+          Number(metaIntent) !== intent.id
+        )
+          throw new Error("بيانات الدفعة المعلّقة مش متطابقة مع الطلب");
+      }
 
-      if (payment.status.developer_approved && payment.transaction?.txid) {
+      if (payment.status.developer_approved && payment.transaction?.txid && intent) {
         const txid = payment.transaction.txid;
         try {
           const done = await piApi(ctx, `/payments/${encodeURIComponent(args.paymentId)}/complete`, {

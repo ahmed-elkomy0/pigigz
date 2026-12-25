@@ -125,15 +125,15 @@ export const orders = sqliteTable("orders", {
   commissionPi: real("commission_pi").notNull(),
   sellerNetPi: real("seller_net_pi").notNull(),
   status: text("status", {
-    enum: ["awaiting_delivery", "delivered", "completed", "cancelled"],
+    enum: ["awaiting_delivery", "delivered", "completed", "cancelled", "disputed"],
   })
     .notNull()
     .default("awaiting_delivery"),
   paymentRef: text("payment_ref").notNull(),
   /** Pi Platform payment identifier of the buyer→app (user_to_app) payment. */
-  piPaymentId: text("pi_payment_id"),
+  piPaymentId: text("pi_payment_id").unique(),
   /** Blockchain txid of the completed user_to_app payment. */
-  piTxid: text("pi_txid"),
+  piTxid: text("pi_txid").unique(),
   /**
    * Lifecycle of the user_to_app payment: simulated (no server API key
    * configured, Testnet simulation), pending, approved, completed, failed,
@@ -145,9 +145,9 @@ export const orders = sqliteTable("orders", {
     .notNull()
     .default("simulated"),
   /** Pi Platform payment identifier of the app→freelancer (app_to_user) payout. */
-  payoutId: text("payout_id"),
+  payoutId: text("payout_id").unique(),
   /** Blockchain txid of the submitted app_to_user payout transaction. */
-  payoutTxid: text("payout_txid"),
+  payoutTxid: text("payout_txid").unique(),
   /**
    * Lifecycle of the app_to_user payout: pending (created, not yet sent),
    * submitted (transaction sent, awaiting completion), completed, failed,
@@ -194,7 +194,7 @@ export const paymentIntents = sqliteTable("payment_intents", {
   sellerNetPi: real("seller_net_pi").notNull(),
   sellerPiUid: text("seller_pi_uid"),
   piPaymentId: text("pi_payment_id").unique(),
-  piTxid: text("pi_txid"),
+  piTxid: text("pi_txid").unique(),
   status: text("status", {
     enum: ["awaiting_payment", "approved", "completed", "failed", "cancelled"],
   })

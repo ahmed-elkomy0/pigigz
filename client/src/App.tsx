@@ -503,6 +503,7 @@ const ar = {
     delivered: "اتسلّم · مستني اعتماد العميل",
     completed: "اكتمل · الدفع اتحرّر للفريلانسر",
     cancelled: "اتلغى · المبلغ رجع للعميل",
+    disputed: "نزاع · المبلغ محجوز لحد ما الإدارة تحسم",
   } as Record<Order["status"], string>,
   clientLabel: "العميل",
   freelancerLabel: "الفريلانسر",
@@ -1021,6 +1022,7 @@ const en: Dict = {
     delivered: "Delivered · awaiting client approval",
     completed: "Completed · payment released to the freelancer",
     cancelled: "Cancelled · amount refunded to the client",
+    disputed: "Disputed · escrow held until admin resolves",
   },
   clientLabel: "Client",
   freelancerLabel: "Freelancer",
@@ -1676,6 +1678,7 @@ const STATUS_CLASS: Record<Order["status"], string> = {
   delivered: "bg-sky-950 text-sky-300",
   completed: "bg-emerald-950 text-emerald-300",
   cancelled: "bg-red-950 text-red-300",
+  disputed: "bg-orange-950 text-orange-300",
 };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -2898,7 +2901,7 @@ export function App() {
   // OrdersPanel, so this shares its fetch instead of adding another one.
   const ordersBadge = useQuery({
     queryKey: ["orders"],
-    queryFn: () => api.listOrders({ limit: 50 }),
+    queryFn: () => api.listOrders({ auth: authOf(session!), limit: 50 }),
     enabled: session != null,
   });
   const actionCount = (ordersBadge.data?.orders ?? []).filter((o) => {
@@ -6995,7 +6998,8 @@ function OrdersPanel({
   const [filter, setFilter] = useState<OrderFilter>("all");
   const orders = useQuery({
     queryKey: ["orders"],
-    queryFn: () => api.listOrders({ limit: 50 }),
+    queryFn: () => api.listOrders({ auth: authOf(session!), limit: 50 }),
+    enabled: session != null,
   });
 
   const visibleOrders = (orders.data?.orders ?? []).filter((o) => {

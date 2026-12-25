@@ -217,10 +217,73 @@ function makeCtx(
 /* Dispatch — mirrors the Muse worker's wire protocol.                 */
 /* ------------------------------------------------------------------ */
 
+const ALLOWED_ACTIONS = new Set([
+  "piLogin",
+  "listGigs",
+  "createGig",
+  "setGigStatus",
+  "updateGig",
+  "deleteGig",
+  "createOrder",
+  "listOrders",
+  "deliverOrder",
+  "approveOrder",
+  "retryPayout",
+  "recoverPayoutFromChain",
+  "cancelOrder",
+  "disputeOrder",
+  "resolveDispute",
+  "addReview",
+  "listReviews",
+  "listMessages",
+  "sendMessage",
+  "sendSuggestion",
+  "listSuggestions",
+  "getSuggestionThread",
+  "replySuggestion",
+  "markSuggestionRead",
+  "closeSuggestion",
+  "listNotifications",
+  "markNotificationRead",
+  "markAllNotificationsRead",
+  "toggleFavorite",
+  "listFavorites",
+  "getFreelancerProfile",
+  "updateProfile",
+  "addPortfolioItem",
+  "updatePortfolioItem",
+  "listPortfolioItems",
+  "deletePortfolioItem",
+  "listJobRequests",
+  "createJobRequest",
+  "cancelJobRequest",
+  "listOffers",
+  "createOffer",
+  "acceptOffer",
+  "getWallet",
+  "setWalletAddress",
+  "removeWalletAddress",
+  "getPaymentConfig",
+  "preparePayment",
+  "approvePayment",
+  "completePayment",
+  "failPayment",
+  "resolveIncompletePayment",
+  "getStats",
+]);
+
 async function dispatch(
   actionName: string,
   rawArgs: unknown,
 ): Promise<{ status: number; body: unknown }> {
+  // Explicit allowlist (security fix 2026-12-25): inherited names like
+  // "constructor"/"__proto__" can never resolve to a handler.
+  if (
+    !ALLOWED_ACTIONS.has(actionName) ||
+    !Object.prototype.hasOwnProperty.call(Actions, actionName)
+  ) {
+    return { status: 404, body: { error: `unknown action: ${actionName}` } };
+  }
   const def = (Actions as Record<string, ActionDefinition>)[actionName];
   if (!def || typeof def.handler !== "function") {
     return { status: 404, body: { error: `unknown action: ${actionName}` } };
