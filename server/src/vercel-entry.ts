@@ -67,6 +67,7 @@ interface NodeResponse {
 /* ------------------------------------------------------------------ */
 
 let dbPromise: Promise<LibSQLDatabase<typeof schema>> | null = null;
+let rawClient: Client | null = null;
 
 function createDbClient(): Client {
   const url =
@@ -135,6 +136,7 @@ function getDb(): Promise<LibSQLDatabase<typeof schema>> {
   if (!dbPromise) {
     dbPromise = (async () => {
       const client = createDbClient();
+      rawClient = client;
       await applyMigrations(client);
       return drizzle(client, { schema });
     })();
@@ -357,6 +359,49 @@ function checkRateLimit(ip: string, action: string): number | null {
   return null;
 }
 
+/**
+ * DB-backed fixed window for sensitive/create classes: in-memory
+ * buckets don't span serverless instances (verified live 2026-12-27 —
+ * a 30-request burst spread across instances never tripped). One
+ * upsert per such request; public reads stay in-memory only.
+ * Fail-open on DB errors: dispatch will surface the DB failure itself.
+ */
+async function checkDbRateLimit(
+  ip: string,
+  action: string,
+): Promise<number | null> {
+  const cls = rateLimitClass(action);
+  if (cls !== "sensitive" && cls !== "create") return null;
+  const limit = RATE_LIMITS[cls]!;
+  const windowStart = Math.floor(Date.now() / limit.windowMs) * limit.windowMs;
+  try {
+    await getDb();
+    if (!rawClient) return null;
+    const key = `${cls}:${ip}`;
+    const res = await rawClient.execute({
+      sql: `INSERT INTO rate_limits (key, window_start, count) VALUES (?, ?, 1)
+            ON CONFLICT(key, window_start) DO UPDATE SET count = count + 1
+            RETURNING count`,
+      args: [key, windowStart],
+    });
+    const count = Number(res.rows[0]?.count ?? 0);
+    if (count === 1) {
+      await rawClient.execute({
+        sql: "DELETE FROM rate_limits WHERE window_start < ?",
+        args: [windowStart - limit.windowMs],
+      });
+    }
+    if (count > limit.max)
+      return Math.max(
+        1,
+        Math.ceil((windowStart + limit.windowMs - Date.now()) / 1000),
+      );
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function clientIp(req: NodeRequest): string {
   const fwd = req.headers["x-forwarded-for"];
   const first = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(",")[0]?.trim();
@@ -470,7 +515,9 @@ export default async function handler(
       sendJson(res, 400, { error: "missing action name" });
       return;
     }
-    const retryAfter = checkRateLimit(clientIp(req), payload.action);
+    const retryAfter =
+      checkRateLimit(clientIp(req), payload.action) ??
+      (await checkDbRateLimit(clientIp(req), payload.action));
     if (retryAfter != null) {
       res.writeHead(429, {
         "content-type": "application/json; charset=utf-8",
