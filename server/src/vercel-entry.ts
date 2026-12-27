@@ -370,6 +370,7 @@ function checkRateLimit(ip: string, action: string): number | null {
 async function checkDbRateLimit(
   ip: string,
   action: string,
+  claimedUid?: string | null,
 ): Promise<number | null> {
   const cls = rateLimitClass(action);
   if (cls !== "sensitive" && cls !== "create") return null;
@@ -378,7 +379,11 @@ async function checkDbRateLimit(
   try {
     await getDb();
     if (!rawClient) return null;
-    const key = `${cls}:${ip}`;
+    // Per-IP plus per-claimed-identity: targeted impersonation of one
+    // account is bounded even from rotating IPs.
+    const keys = [`${cls}:${ip}`];
+    if (claimedUid) keys.push(`${cls}:uid:${claimedUid.slice(0, 128)}`);
+    for (const key of keys) {
     const res = await rawClient.execute({
       sql: `INSERT INTO rate_limits (key, window_start, count) VALUES (?, ?, 1)
             ON CONFLICT(key, window_start) DO UPDATE SET count = count + 1
@@ -392,11 +397,12 @@ async function checkDbRateLimit(
         args: [windowStart - limit.windowMs],
       });
     }
-    if (count > limit.max)
-      return Math.max(
-        1,
-        Math.ceil((windowStart + limit.windowMs - Date.now()) / 1000),
-      );
+      if (count > limit.max)
+        return Math.max(
+          1,
+          Math.ceil((windowStart + limit.windowMs - Date.now()) / 1000),
+        );
+    }
     return null;
   } catch {
     return null;
@@ -516,9 +522,19 @@ export default async function handler(
       sendJson(res, 400, { error: "missing action name" });
       return;
     }
+    const claimedUid =
+      payload.args &&
+      typeof payload.args === "object" &&
+      "auth" in payload.args &&
+      payload.args.auth &&
+      typeof payload.args.auth === "object" &&
+      "piUid" in payload.args.auth &&
+      typeof payload.args.auth.piUid === "string"
+        ? payload.args.auth.piUid
+        : null;
     const retryAfter =
       checkRateLimit(clientIp(req), payload.action) ??
-      (await checkDbRateLimit(clientIp(req), payload.action));
+      (await checkDbRateLimit(clientIp(req), payload.action, claimedUid));
     if (retryAfter != null) {
       res.writeHead(429, {
         "content-type": "application/json; charset=utf-8",
