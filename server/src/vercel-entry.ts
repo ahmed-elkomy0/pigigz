@@ -41,6 +41,7 @@ import {
   type Ctx,
   type PrivilegedTransport,
 } from "@hatch/space-sdk";
+import { createHash } from "node:crypto";
 import { Actions } from "./actions";
 import * as schema from "./schema";
 import { privilegedHandlers } from "./privileged";
@@ -528,7 +529,18 @@ export default async function handler(
       return;
     }
     const { status, body } = await dispatch(payload.action, payload.args ?? {});
-    sendJson(res, status, body);
+    // Diagnostic: hashed rate-limit identity (caller's own IP hash only),
+    // so live limiting can be verified without exposing addresses.
+    const ipHash = createHash("sha256")
+      .update(clientIp(req))
+      .digest("hex")
+      .slice(0, 10);
+    res.writeHead(status, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-rate-key": `${rateLimitClass(payload.action)}:${ipHash}`,
+    });
+    res.end(JSON.stringify(body) ?? "null");
   } catch (err) {
     sendJson(res, 500, {
       error: err instanceof Error ? err.message : "internal error",
