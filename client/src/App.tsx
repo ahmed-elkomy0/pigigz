@@ -417,9 +417,24 @@ const ar = {
   briefError: "اشرح طلبك في جملة واضحة على الأقل.",
   payBtn: (price: string) => `ادفع ${price} بـ Pi`,
   paySimNote:
-    "الدخول بحساب Pi حقيقي ومربوط باسمك، لكن خطوة الدفع لسه محاكاة Testnet — الدفع الفعلي بيشتغل تلقائيًا أول ما المطوّر يفعّل مفتاح API السيرفر من بوابة مطوّري Pi.",
+    "الدفع بـ Pi لسه مش مفعّل على النسخة دي — تقدر تتفرج على الخدمات وتجهّز حسابك، والطلبات هتفتح أول ما الدفع يتفعّل رسميًا. مفيش أي مبلغ هيتخصم منك دلوقتي.",
   payRealNote:
-    "الدفع حقيقي على Testnet عبر Pi: هتوقّع الدفعة من محفظتك، والسيرفر بيوافق عليها ويكمّلها على الشبكة، والمبلغ بيتحجز في ضمان PiGigz.",
+    "الدفع حقيقي عبر Pi: هتوقّع الدفعة من محفظتك، والسيرفر بيوافق عليها ويكمّلها على الشبكة، والمبلغ بيتحجز في ضمان PiGigz لحد ما تعتمد التسليم.",
+  paymentsOffBtn: "الدفع لسه مش مفعّل",
+  disputeBtn: "فتح نزاع",
+  disputeConfirmQ: "تفتح نزاع؟ المبلغ هيفضل محجوز ومش هيتحوّل لحد ما الإدارة تراجع وتحسم.",
+  disputeConfirmYes: "أيوه، افتح نزاع",
+  adminResolveTitle: "حسم النزاع (أدمن)",
+  adminReleaseBtn: "تحرير المبلغ للفريلانسر",
+  adminRefundBtn: "رد المبلغ للعميل",
+  refundPendingLabel: "الاسترداد قيد التنفيذ — المبلغ هيرجع لمحفظة العميل",
+  refundDoneLabel: "تم رد المبلغ للعميل",
+  refundFailedLabel: "الاسترداد محتاج إعادة محاولة من الإدارة",
+  executeRefundBtn: "تنفيذ الاسترداد دلوقتي",
+  walletProvenBadge: "محفظة مؤكدة من Pi نفسها",
+  walletManualBadge: "محفظة مدخلة يدويًا — اتأكد إنها محفظتك بالحرف",
+  walletChangeConfirmQ: "إنت بتغيّر محفظة الاستلام المسجلة. أي دفعات جاية هتروح للعنوان الجديد. متأكد؟",
+  walletChangeConfirmYes: "أيوه، غيّرها",
   payCancelled: "الدفعة اتلغت من محفظة Pi — مفيش حاجة اتخصمت.",
   payErrorGeneric: "الدفعة مكمّلتش. حاول تاني.",
   reviewsTitle: "تقييمات العملاء",
@@ -940,9 +955,24 @@ const en: Dict = {
   briefError: "Explain your request in at least one clear sentence.",
   payBtn: (price) => `Pay ${price} with Pi`,
   paySimNote:
-    "Pi login is real and tied to your name, but the payment step is still a Testnet simulation — real payments switch on automatically once the developer configures the server API key from the Pi Developer Portal.",
+    "Pi payments are not enabled on this version yet — you can browse gigs and set up your account, and ordering opens once payments are officially switched on. Nothing will be charged now.",
   payRealNote:
-    "This is a real Testnet payment through Pi: you sign it from your wallet, the server approves and completes it on the network, and the amount is held in PiGigz escrow.",
+    "This is a real payment through Pi: you sign it from your wallet, the server approves and completes it on the network, and the amount is held in PiGigz escrow until you approve delivery.",
+  paymentsOffBtn: "Payments not enabled yet",
+  disputeBtn: "Open dispute",
+  disputeConfirmQ: "Open a dispute? The amount stays in escrow and will not be released until the admin reviews and resolves it.",
+  disputeConfirmYes: "Yes, open dispute",
+  adminResolveTitle: "Resolve dispute (admin)",
+  adminReleaseBtn: "Release to freelancer",
+  adminRefundBtn: "Refund the client",
+  refundPendingLabel: "Refund in progress — the amount will return to the client's wallet",
+  refundDoneLabel: "Refunded to the client",
+  refundFailedLabel: "Refund needs an admin retry",
+  executeRefundBtn: "Execute refund now",
+  walletProvenBadge: "Wallet confirmed by Pi itself",
+  walletManualBadge: "Manually entered wallet — make sure it is yours, character for character",
+  walletChangeConfirmQ: "You are changing your saved payout wallet. Future payouts will go to the new address. Are you sure?",
+  walletChangeConfirmYes: "Yes, change it",
   payCancelled: "The payment was cancelled in the Pi wallet — nothing was charged.",
   payErrorGeneric: "The payment didn't complete. Try again.",
   reviewsTitle: "Client reviews",
@@ -1353,6 +1383,14 @@ const es: Dict = {
   walletHistoryTitle: "Historial de pagos y recibos",
   walletHistoryEmpty: "Aún no hay pagos: tus pagos en garantía y los liberados a tu favor aparecerán aquí con su recibo.",
   historyOrder: (id: number) => `Pedido #${id}`,
+  paySimNote:
+    "Los pagos con Pi aún no están activados en esta versión: puedes explorar servicios y preparar tu cuenta; los pedidos se abrirán cuando los pagos se activen oficialmente. No se te cobrará nada ahora.",
+  paymentsOffBtn: "Pagos aún no activados",
+  disputeBtn: "Abrir disputa",
+  disputeConfirmQ: "¿Abrir una disputa? El importe quedará en garantía hasta que la administración lo resuelva.",
+  disputeConfirmYes: "Sí, abrir disputa",
+  refundPendingLabel: "Reembolso en curso: el importe volverá a la cartera del cliente",
+  refundDoneLabel: "Reembolsado al cliente",
 };
 
 const STR: Record<Lang, Dict> = { en, ar, es };
@@ -3576,7 +3614,7 @@ export function App() {
             behind the browser's bottom bar. The footer is fixed and the
             main content carries pb-28, so the last card scrolls fully above
             it and is never hidden behind the footer or the browser chrome. */}
-        <footer className="fixed bottom-0 left-0 right-0 z-40 border-t border-white/10 bg-[#22104a] py-3 text-center">
+        <footer className="fixed bottom-0 left-0 right-0 z-40 border-t border-white/10 bg-[#22104a] pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-center">
           <p className="font-display text-sm font-black text-white">
             PiGigz <span className="text-[var(--gold)]">· Powered by Pi</span>
           </p>
@@ -3585,7 +3623,7 @@ export function App() {
         {!demo && (
         <nav
           aria-label="Main"
-          className="pg-glass fixed inset-x-2 bottom-14 z-40 rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-lg sm:inset-x-auto sm:left-2 sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2"
+          className="pg-glass fixed inset-x-2 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-40 rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-lg sm:inset-x-auto sm:left-2 sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2"
         >
           <div className="flex flex-row py-1 sm:w-16 sm:flex-col">
             {(
@@ -5869,10 +5907,10 @@ function GigDetail({
               )}
               <button
                 type="submit"
-                disabled={payStep != null}
+                disabled={payStep != null || !realPayments}
                 className="w-full rounded-full bg-[var(--gold)] py-3.5 font-display text-lg font-black text-[#3b1145] disabled:opacity-60"
               >
-                {t.payBtn(fmtPi(gig.pricePi))}
+                {realPayments ? t.payBtn(fmtPi(gig.pricePi)) : t.paymentsOffBtn}
               </button>
               <p className="text-center text-xs leading-relaxed text-[var(--dim)]">
                 {realPayments ? t.payRealNote : t.paySimNote}
@@ -5967,8 +6005,14 @@ function SellPanel({
   }, [jumpToMyGigs, onJumped]);
 
   const myGigs = useQuery({
-    queryKey: ["gigs", null, ""],
-    queryFn: () => api.listGigs({ category: null, query: "", limit: 50 }),
+    queryKey: ["gigs", null, "", session?.piUid ?? ""],
+    queryFn: () =>
+      api.listGigs({
+        category: null,
+        query: "",
+        limit: 50,
+        auth: session ? authOf(session) : null,
+      }),
   });
 
   const createGig = useMutation({
@@ -6871,14 +6915,21 @@ function JobRequestCard({
                 </div>
                 <p className="mt-2 text-sm leading-relaxed">{o.message}</p>
                 {isOwner && req.status === "open" && o.status === "pending" && (
-                  <button
-                    type="button"
-                    disabled={payStep != null}
-                    onClick={() => void runAccept(o.id, o.pricePi)}
-                    className="mt-3 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display text-sm font-black text-[#3b1145] disabled:opacity-60"
-                  >
-                    {t.acceptOfferBtn}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={payStep != null || !realPayments}
+                      onClick={() => void runAccept(o.id, o.pricePi)}
+                      className="mt-3 rounded-full bg-[var(--gold)] px-5 py-2.5 font-display text-sm font-black text-[#3b1145] disabled:opacity-60"
+                    >
+                      {realPayments ? t.acceptOfferBtn : t.paymentsOffBtn}
+                    </button>
+                    {!realPayments && (
+                      <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
+                        {t.paySimNote}
+                      </p>
+                    )}
+                  </>
                 )}
               </li>
             ))}
@@ -7265,6 +7316,33 @@ function OrderCard({
     onSuccess: invalidate,
     onError: onErr,
   });
+  const [confirmDispute, setConfirmDispute] = useState(false);
+  const isAdmin = session?.username === "ahmedd6131";
+  const dispute = useMutation({
+    mutationFn: async () =>
+      await api.disputeOrder({ auth: authOf(needSession()), orderId: order.id }),
+    onSuccess: () => {
+      setConfirmDispute(false);
+      invalidate();
+    },
+    onError: onErr,
+  });
+  const resolveDispute = useMutation({
+    mutationFn: async (outcome: "release_to_seller" | "refund_to_buyer") =>
+      await api.resolveDispute({
+        auth: authOf(needSession()),
+        orderId: order.id,
+        outcome,
+      }),
+    onSuccess: invalidate,
+    onError: onErr,
+  });
+  const executeRefund = useMutation({
+    mutationFn: async () =>
+      await api.executeRefund({ auth: authOf(needSession()), orderId: order.id }),
+    onSuccess: invalidate,
+    onError: onErr,
+  });
   const retryPayout = useMutation({
     mutationFn: async () =>
       await api.retryPayout({ auth: authOf(needSession()), orderId: order.id }),
@@ -7632,6 +7710,37 @@ function OrderCard({
                   {t.cancelBtn}
                 </button>
               )}
+              {(isBuyer || isSeller) && !isLegacy && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDispute(true)}
+                  className="rounded-full border border-orange-400 px-5 py-2.5 font-display font-bold text-orange-300"
+                >
+                  {t.disputeBtn}
+                </button>
+              )}
+            </div>
+          )}
+          {confirmDispute && (
+            <div className="mt-3 rounded-xl border border-orange-400/50 px-4 py-3">
+              <p className="text-sm font-bold">{t.disputeConfirmQ}</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={dispute.isPending}
+                  onClick={() => dispute.mutate()}
+                  className="rounded-full bg-orange-500 px-5 py-2.5 font-display font-bold text-[#2a1503] disabled:opacity-60"
+                >
+                  {t.disputeConfirmYes}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDispute(false)}
+                  className="rounded-full border border-[var(--border)] px-5 py-2.5 font-display font-bold"
+                >
+                  {t.back}
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -7639,22 +7748,108 @@ function OrderCard({
 
       {order.status === "delivered" && (
         <div className="mt-4">
-          {isBuyer ? (
-            <button
-              type="button"
-              disabled={approve.isPending}
-              onClick={() => {
-                setError(null);
-                approve.mutate();
-              }}
-              className="rounded-full bg-[var(--success)] px-6 py-3 font-display text-base font-bold text-[#052e1b] disabled:opacity-60"
-            >
-              {t.approveBtn(fmtPi(order.sellerNetPi))}
-            </button>
-          ) : (
-            <p className="text-sm text-[var(--dim)]">
+          <div className="flex flex-wrap gap-2">
+            {isBuyer && (
+              <button
+                type="button"
+                disabled={approve.isPending}
+                onClick={() => {
+                  setError(null);
+                  approve.mutate();
+                }}
+                className="rounded-full bg-[var(--success)] px-6 py-3 font-display text-base font-bold text-[#052e1b] disabled:opacity-60"
+              >
+                {t.approveBtn(fmtPi(order.sellerNetPi))}
+              </button>
+            )}
+            {(isBuyer || isSeller) && !isLegacy && session && (
+              <button
+                type="button"
+                onClick={() => setConfirmDispute(true)}
+                className="rounded-full border border-orange-400 px-5 py-2.5 font-display font-bold text-orange-300"
+              >
+                {t.disputeBtn}
+              </button>
+            )}
+          </div>
+          {!isBuyer && (
+            <p className="mt-2 text-sm text-[var(--dim)]">
               {session ? t.deliveredWaiting : t.deliveredWaitingGuest}
             </p>
+          )}
+          {confirmDispute && (
+            <div className="mt-3 rounded-xl border border-orange-400/50 px-4 py-3">
+              <p className="text-sm font-bold">{t.disputeConfirmQ}</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={dispute.isPending}
+                  onClick={() => dispute.mutate()}
+                  className="rounded-full bg-orange-500 px-5 py-2.5 font-display font-bold text-[#2a1503] disabled:opacity-60"
+                >
+                  {t.disputeConfirmYes}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDispute(false)}
+                  className="rounded-full border border-[var(--border)] px-5 py-2.5 font-display font-bold"
+                >
+                  {t.back}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {order.status === "disputed" && isAdmin && (
+        <div className="mt-4 rounded-xl border border-orange-400/50 px-4 py-3">
+          <p className="font-display font-black">{t.adminResolveTitle}</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={resolveDispute.isPending}
+              onClick={() => resolveDispute.mutate("release_to_seller")}
+              className="rounded-full bg-[var(--success)] px-5 py-2.5 font-display font-bold text-[#052e1b] disabled:opacity-60"
+            >
+              {t.adminReleaseBtn}
+            </button>
+            <button
+              type="button"
+              disabled={resolveDispute.isPending}
+              onClick={() => resolveDispute.mutate("refund_to_buyer")}
+              className="rounded-full border border-[var(--danger)] px-5 py-2.5 font-display font-bold text-[var(--danger)] disabled:opacity-60"
+            >
+              {t.adminRefundBtn}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {order.refundStatus && (
+        <div className="mt-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3 text-sm">
+          <p className="font-bold">
+            {order.refundStatus === "completed"
+              ? t.refundDoneLabel
+              : order.refundStatus === "failed"
+                ? t.refundFailedLabel
+                : t.refundPendingLabel}
+            {order.refundAmountPi != null && ` · ${fmtPi(order.refundAmountPi)}`}
+          </p>
+          {order.refundTxid && (
+            <p className="mt-1 break-all font-mono text-xs" dir="ltr">
+              {order.refundTxid}
+            </p>
+          )}
+          {isAdmin && order.refundStatus !== "completed" && (
+            <button
+              type="button"
+              disabled={executeRefund.isPending}
+              onClick={() => executeRefund.mutate()}
+              className="mt-2 rounded-full border border-[var(--gold)] px-5 py-2.5 font-display font-bold text-[var(--gold)] disabled:opacity-60"
+            >
+              {t.executeRefundBtn}
+            </button>
           )}
         </div>
       )}
@@ -7748,17 +7943,32 @@ function WalletPanel({
   // never an "add another wallet" option.
   const [editing, setEditing] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirmChange, setConfirmChange] = useState(false);
   const saveAddress = useMutation({
-    mutationFn: async () =>
-      await api.setWalletAddress({ auth: authOf(session!), walletAddress: addr.trim() }),
+    mutationFn: async (confirmed: boolean) =>
+      await api.setWalletAddress({
+        auth: authOf(session!),
+        walletAddress: addr.trim(),
+        confirmed,
+      }),
     onSuccess: () => {
       setSaveMsg(t.payoutWalletSaved);
       setAddr("");
       setEditing(false);
+      setConfirmChange(false);
       void queryClient.invalidateQueries({ queryKey: ["wallet", session?.piUid ?? ""] });
     },
-    onError: (err: unknown) =>
-      setSaveMsg(err instanceof Error && err.message ? err.message : t.actionErrGeneric),
+    onError: (err: unknown) => {
+      if (
+        err instanceof Error &&
+        err.message.includes("wallet_change_needs_confirmation")
+      ) {
+        setConfirmChange(true);
+        setSaveMsg(null);
+        return;
+      }
+      setSaveMsg(err instanceof Error && err.message ? err.message : t.actionErrGeneric);
+    },
   });
   const removeAddress = useMutation({
     mutationFn: async () => await api.removeWalletAddress({ auth: authOf(session!) }),
@@ -7858,6 +8068,34 @@ function WalletPanel({
                 >
                   {w.walletAddress}
                 </p>
+                <p className="mt-1.5 text-xs font-bold text-[var(--dim)]">
+                  {w.walletSource === "pi" ? t.walletProvenBadge : t.walletManualBadge}
+                </p>
+                {confirmChange && (
+                  <div className="mt-3 rounded-xl border border-orange-400/50 px-4 py-3">
+                    <p className="text-sm font-bold">{t.walletChangeConfirmQ}</p>
+                    <p className="mt-1 break-all font-mono text-xs" dir="ltr">
+                      {addr.trim()}
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={saveAddress.isPending}
+                        onClick={() => saveAddress.mutate(true)}
+                        className="rounded-full bg-orange-500 px-5 py-2.5 font-display font-bold text-[#2a1503] disabled:opacity-60"
+                      >
+                        {t.walletChangeConfirmYes}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmChange(false)}
+                        className="rounded-full border border-[var(--border)] px-5 py-2.5 font-display font-bold"
+                      >
+                        {t.payoutWalletCancel}
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {editing ? (
                   <div className="mt-3 flex flex-col gap-2 sm:flex-row">
                     <input
@@ -7873,7 +8111,7 @@ function WalletPanel({
                     />
                     <button
                       type="button"
-                      onClick={() => saveAddress.mutate()}
+                      onClick={() => saveAddress.mutate(false)}
                       disabled={saveAddress.isPending || !addr.trim()}
                       className="h-[42px] shrink-0 rounded-xl bg-[rgba(255,255,255,.92)] px-4 py-2 font-display text-sm font-black text-[#2a1160] disabled:opacity-60"
                     >
@@ -7963,7 +8201,7 @@ function WalletPanel({
                   />
                   <button
                     type="button"
-                    onClick={() => saveAddress.mutate()}
+                    onClick={() => saveAddress.mutate(false)}
                     disabled={saveAddress.isPending || !addr.trim()}
                     className="h-[42px] shrink-0 rounded-xl bg-[rgba(255,255,255,.92)] px-4 py-2 font-display text-sm font-black text-[#2a1160] disabled:opacity-60"
                   >
@@ -10103,7 +10341,7 @@ function DemoMode({ onExit }: { onExit: () => void }) {
 
       <nav
         aria-label="Demo"
-        className="pg-glass fixed inset-x-2 bottom-14 z-40 rounded-2xl border-2 border-[var(--gold)] bg-[var(--surface)] shadow-lg sm:inset-x-auto sm:left-2 sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2"
+        className="pg-glass fixed inset-x-2 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-40 rounded-2xl border-2 border-[var(--gold)] bg-[var(--surface)] shadow-lg sm:inset-x-auto sm:left-2 sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2"
       >
         <div className="flex flex-row py-1 sm:w-16 sm:flex-col">
           {(

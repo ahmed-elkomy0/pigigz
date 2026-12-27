@@ -30,3 +30,29 @@ check("dispatch allowlist", has(entry, /ALLOWED_ACTIONS/) && has(entry, /Object\
 check("disputed status", has(actions, /"disputed"/) && has(actions, /disputeOrder:/));
 if (fails) { console.log(`${fails} SECURITY CHECKS FAILED`); process.exit(1); }
 console.log("ALL SECURITY CHECKS PASSED");
+
+// --- Mainnet readiness sweep 2026-12-27 ---
+const privileged = readFileSync(new URL("../server/src/privileged.ts", import.meta.url), "utf8");
+check("mainnet money gate", has(privileged, /PIGIGZ_MAINNET_MONEY/) && has(privileged, /mainnetGateOpen/));
+check("simulation never on mainnet", has(actions, /PI_NETWORK[\s\S]{0,120}mainnet[\s\S]{0,80}return false/));
+check("chain memo double-pay guard", has(privileged, /existing_memo_tx_differs/) && has(privileged, /forAccount\(source\.publicKey\(\)\)/));
+check("refund state machine", has(actions, /attemptRefund/) && has(actions, /executeRefund:/) && has(schema, /refundStatus/));
+check("wallet checksum + confirm + audit", has(actions, /isValidPiWalletAddress/) && has(actions, /wallet_change_needs_confirmation/) && has(actions, /walletAddressChanges/));
+check("payout destination snapshot", has(actions, /payoutDestination: destination/) && has(schema, /payoutDestination/));
+check("atomic promo claim", has(actions, /claimPromoSlot/) && has(actions, /promoFreeUsed.*\+ 1/s));
+check("rate limiting", has(entry, /checkRateLimit/) && has(entry, /429/));
+check("paused gigs owner-only", has(actions, /g\.status === "paused" &&\s+viewer != null/));
+check("incomplete resolver direction guard", has(actions, /payment\.direction !== "user_to_app"[\s\S]{0,120}already_done/));
+check("dispute UI present", has(client, /disputeOrder/) && has(client, /resolveDispute/) && has(client, /executeRefund/));
+check("payments-off UI honest", has(client, /paymentsOffBtn/) && !has(client, /Testnet simulation — real payments switch on automatically/));
+
+// StrKey checksum: real keypair passes, one flipped char fails.
+const { Keypair } = await import("@stellar/stellar-sdk");
+const { isValidPiWalletAddress } = await import("../server/src/actions.ts");
+const good = Keypair.random().publicKey();
+check("strkey valid address passes", isValidPiWalletAddress(good) === true);
+const flipped = good.slice(0, 10) + (good[10] === "A" ? "B" : "A") + good.slice(11);
+check("strkey typo fails checksum", isValidPiWalletAddress(flipped) === false);
+check("strkey garbage fails", isValidPiWalletAddress("G" + "A".repeat(55)) === false);
+if (fails) { console.log(`${fails} SECURITY CHECKS FAILED (round 2)`); process.exit(1); }
+console.log("ALL ROUND-2 SECURITY CHECKS PASSED");

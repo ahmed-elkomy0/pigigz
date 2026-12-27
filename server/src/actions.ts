@@ -1,5 +1,5 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, desc, eq, isNull, lt, ne, or } from "drizzle-orm";
+import { and, desc, eq, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { privileged } from "@space/privileged";
 import * as schema from "./schema";
@@ -44,6 +44,7 @@ type PiPlatformPayment = {
 async function piConfig(ctx: Ctx): Promise<{
   paymentsEnabled: boolean;
   payoutsEnabled: boolean;
+  network: "testnet" | "mainnet";
 }> {
   return await ctx.executePrivileged(privileged.piConfig, {});
 }
@@ -101,10 +102,48 @@ const orderStatusEnum = z.enum([
  * created there or reach a real payout.
  */
 function simulationAllowed(): boolean {
+  // Simulation is never allowed on Mainnet, whatever the env says.
+  if (
+    typeof process !== "undefined" &&
+    (process.env?.PI_NETWORK ?? "").toLowerCase() === "mainnet"
+  )
+    return false;
   return (
     typeof process !== "undefined" &&
     process.env?.PIGIGZ_ALLOW_SIMULATION === "1"
   );
+}
+
+/**
+ * Stellar/Pi StrKey validation with checksum (2026-12-27): a payout
+ * address must be a real account id — version byte 0x30 ('G'), 32-byte
+ * payload, CRC16-XModem checksum — not just G + 55 base32 chars. A
+ * typo'd address that passes a regex would burn a freelancer's payout.
+ */
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+export function isValidPiWalletAddress(addr: string): boolean {
+  if (!/^G[A-Z2-7]{55}$/.test(addr)) return false;
+  const bytes: number[] = [];
+  let bits = 0;
+  let value = 0;
+  for (const ch of addr) {
+    const idx = BASE32_ALPHABET.indexOf(ch);
+    if (idx < 0) return false;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  if (bytes.length !== 35 || bytes[0] !== 0x30) return false;
+  let crc = 0;
+  for (let i = 0; i < 33; i++) {
+    crc ^= (bytes[i] ?? 0) << 8;
+    for (let j = 0; j < 8; j++)
+      crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+  }
+  return bytes[33] === (crc & 0xff) && bytes[34] === ((crc >> 8) & 0xff);
 }
 async function assertSimulationAllowed(ctx: Ctx): Promise<void> {
   const cfg = await piConfig(ctx);
@@ -194,10 +233,36 @@ async function requirePiUser(
     .limit(1);
   const now = new Date();
   if (existing[0]) {
+    // A wallet address Pi itself returns is ownership-proven and wins
+    // over a manually typed one; audit the change when it differs.
+    const proven =
+      walletAddress && isValidPiWalletAddress(walletAddress)
+        ? walletAddress
+        : null;
     await db
       .update(schema.users)
-      .set({ username, verified: 1, lastLoginAt: now })
+      .set({
+        username,
+        verified: 1,
+        lastLoginAt: now,
+        ...(proven
+          ? {
+              walletAddress: proven,
+              walletSource: "pi" as const,
+              walletUpdatedAt: now,
+            }
+          : {}),
+      })
       .where(eq(schema.users.id, existing[0].id));
+    if (proven && existing[0].walletAddress !== proven) {
+      await db.insert(schema.walletAddressChanges).values({
+        piUid,
+        oldAddress: existing[0].walletAddress,
+        newAddress: proven,
+        source: "pi",
+        createdAt: now,
+      });
+    }
     return { id: existing[0].id, piUid, username, verified: true };
   }
   const inserted = await db
@@ -205,7 +270,16 @@ async function requirePiUser(
     .values({
       piUid,
       username,
-      walletAddress,
+      walletAddress:
+        walletAddress && isValidPiWalletAddress(walletAddress)
+          ? walletAddress
+          : null,
+      walletSource:
+        walletAddress && isValidPiWalletAddress(walletAddress)
+          ? ("pi" as const)
+          : null,
+      walletUpdatedAt:
+        walletAddress && isValidPiWalletAddress(walletAddress) ? now : null,
       verified: 1,
       createdAt: now,
       lastLoginAt: now,
@@ -362,6 +436,8 @@ const NOTIFICATION_KINDS = [
   "order_approved",
   "new_offer",
   "suggestion_reply",
+  "dispute",
+  "refund",
 ] as const;
 type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
@@ -659,7 +735,6 @@ async function fulfillIntent(
       .limit(1);
     const offer = offerRows[0];
     if (!offer) throw new Error("العرض مش موجود");
-    if (offer.status !== "pending") throw new Error("العرض ده اتحسم قبل كده");
     const reqRows = await db
       .select()
       .from(schema.jobRequests)
@@ -667,7 +742,42 @@ async function fulfillIntent(
       .limit(1);
     const req = reqRows[0];
     if (!req) throw new Error("طلب الشغل مش موجود");
-    if (req.status !== "open") throw new Error("طلب الشغل ده اتقفل قبل كده");
+    if (offer.status !== "pending" || req.status !== "open") {
+      // The buyer already PAID (Pi verified) but this offer/request was
+      // settled by another intent meanwhile. Never throw the money away:
+      // record a cancelled order carrying a tracked refund-pending state
+      // so the admin refund flow owes the buyer exactly amountPi.
+      const buyerRows = await db
+        .select()
+        .from(schema.users)
+        .where(eq(schema.users.piUid, intent.buyerPiUid))
+        .limit(1);
+      const inserted = await db
+        .insert(schema.orders)
+        .values({
+          ...orderValues,
+          gigId: null,
+          title: req.title,
+          source: "job_request",
+          jobRequestId: req.id,
+          status: "cancelled",
+          payoutStatus: "failed",
+          payoutError: "refund_pending_admin",
+          refundStatus: "pending",
+          refundAmountPi: intent.amountPi,
+          refundDestination: buyerRows[0]?.walletAddress ?? null,
+          refundRequestedAt: new Date(),
+        })
+        .returning({ id: schema.orders.id });
+      const row = inserted[0];
+      if (!row) throw new Error("fulfillIntent: refund order insert returned no rows");
+      await db
+        .update(schema.paymentIntents)
+        .set({ status: "completed", orderId: row.id })
+        .where(eq(schema.paymentIntents.id, intent.id));
+      ctx.invalidateQueries();
+      return { orderId: row.id };
+    }
     const allOffers = await db
       .select()
       .from(schema.offers)
@@ -686,7 +796,12 @@ async function fulfillIntent(
       db
         .update(schema.offers)
         .set({ status: "accepted" })
-        .where(eq(schema.offers.id, offer.id)),
+        .where(
+          and(
+            eq(schema.offers.id, offer.id),
+            eq(schema.offers.status, "pending"),
+          ),
+        ),
       ...allOffers
         .filter((o) => o.id !== offer.id && o.status === "pending")
         .map((o) =>
@@ -698,7 +813,12 @@ async function fulfillIntent(
       db
         .update(schema.jobRequests)
         .set({ status: "awarded" })
-        .where(eq(schema.jobRequests.id, req.id)),
+        .where(
+          and(
+            eq(schema.jobRequests.id, req.id),
+            eq(schema.jobRequests.status, "open"),
+          ),
+        ),
     ];
     const [first, ...rest] = statements;
     if (!first) throw new Error("fulfillIntent: no statements");
@@ -769,6 +889,7 @@ async function recoverPayoutFromChainTx(
     payoutTxid: string | null;
     sellerPiUid: string | null;
     sellerNetPi: number;
+    payoutDestination?: string | null;
   },
 ): Promise<{ piCancelled: boolean }> {
   const { orderId, payoutId, payoutTxid, sellerPiUid, sellerNetPi } = input;
@@ -780,7 +901,10 @@ async function recoverPayoutFromChainTx(
     .from(schema.users)
     .where(eq(schema.users.piUid, sellerPiUid ?? ""))
     .limit(1);
-  const destination = sellerRows[0]?.walletAddress ?? null;
+  // Snapshot taken at payout claim wins over the seller's current wallet:
+  // a later wallet edit must not change what "correct" means for this tx.
+  const destination =
+    input.payoutDestination ?? sellerRows[0]?.walletAddress ?? null;
   if (!destination)
     throw new Error(payoutErrorCode("seller_wallet_unknown"));
   const verified = await ctx.executePrivileged(privileged.verifyPayoutTx, {
@@ -897,8 +1021,9 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
       .from(schema.users)
       .where(eq(schema.users.piUid, order.sellerPiUid))
       .limit(1);
-    const destination = sellerRows[0]?.walletAddress ?? null;
-    if (!destination) {
+    const destination =
+      order.payoutDestination ?? sellerRows[0]?.walletAddress ?? null;
+    if (!destination || !isValidPiWalletAddress(destination)) {
       await db
         .update(schema.orders)
         .set({
@@ -914,9 +1039,18 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
     let payoutId = order.payoutId;
     if (!payoutId) {
       // Atomic claim: only one concurrent caller may create the payout.
+      // A claim abandoned for >10min (creator crashed after claiming,
+      // before storing the payout id) is reclaimable instead of stuck.
+      // The destination snapshot is frozen here.
+      const staleClaimBefore = new Date(Date.now() - 10 * 60 * 1000);
       const claimed = await db
         .update(schema.orders)
-        .set({ payoutStatus: "pending", payoutError: null })
+        .set({
+          payoutStatus: "pending",
+          payoutError: null,
+          payoutDestination: destination,
+          payoutSubmittedAt: new Date(),
+        })
         .where(
           and(
             eq(schema.orders.id, orderId),
@@ -924,6 +1058,13 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
             or(
               isNull(schema.orders.payoutStatus),
               eq(schema.orders.payoutStatus, "failed"),
+              and(
+                eq(schema.orders.payoutStatus, "pending"),
+                or(
+                  isNull(schema.orders.payoutSubmittedAt),
+                  lt(schema.orders.payoutSubmittedAt, staleClaimBefore),
+                ),
+              ),
             ),
           ),
         )
@@ -945,7 +1086,12 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
       if (!payoutId) throw new Error(payoutErrorCode("pi_no_payout_id"));
       await db
         .update(schema.orders)
-        .set({ payoutId, payoutStatus: "pending", payoutError: null })
+        .set({
+          payoutId,
+          payoutStatus: "pending",
+          payoutError: null,
+          payoutDestination: destination,
+        })
         .where(eq(schema.orders.id, orderId));
     }
 
@@ -1027,7 +1173,15 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
           payoutError: null,
           payoutCompletedAt: new Date(),
         })
-        .where(eq(schema.orders.id, orderId));
+        .where(
+          and(
+            eq(schema.orders.id, orderId),
+            or(
+              isNull(schema.orders.payoutStatus),
+              ne(schema.orders.payoutStatus, "completed"),
+            ),
+          ),
+        );
     };
 
     // Step 3: complete the payment on the Pi Platform.
@@ -1076,6 +1230,7 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
             payoutTxid,
             sellerPiUid: order.sellerPiUid,
             sellerNetPi: order.sellerNetPi,
+            payoutDestination: order.payoutDestination,
           });
           ctx.invalidateQueries();
           return;
@@ -1094,9 +1249,199 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
       await db
         .update(schema.orders)
         .set({ payoutStatus: "failed", payoutError: encodePayoutError(e) })
-        .where(eq(schema.orders.id, orderId));
+        .where(
+          and(
+            eq(schema.orders.id, orderId),
+            or(
+              isNull(schema.orders.payoutStatus),
+              ne(schema.orders.payoutStatus, "completed"),
+            ),
+          ),
+        );
     } catch {
       /* the order itself is already completed; the payout can be retried */
+    }
+  }
+  ctx.invalidateQueries();
+}
+
+/**
+ * Atomically claims one of the seller's first-3 commission-free slots.
+ * The counter increment is conditional, so concurrent approvals can
+ * never hand out a 4th free order.
+ */
+async function claimPromoSlot(
+  ctx: Ctx,
+  sellerPiUid: string | null,
+): Promise<boolean> {
+  if (!sellerPiUid) return false;
+  const db = ctx.db<typeof schema>();
+  const claimed = await db
+    .update(schema.users)
+    .set({ promoFreeUsed: sql`${schema.users.promoFreeUsed} + 1` })
+    .where(
+      and(
+        eq(schema.users.piUid, sellerPiUid),
+        lt(schema.users.promoFreeUsed, FIRST_FREE_ORDERS),
+      ),
+    )
+    .returning({ id: schema.users.id });
+  return Boolean(claimed[0]);
+}
+
+/**
+ * Executes a tracked refund (admin-triggered, payouts must be enabled):
+ * create the A2U payment to the BUYER (uid-bound) -> submit on-chain
+ * (memo = refund id; the privileged submitter adopts an already-landed
+ * tx with that memo instead of paying twice) -> complete on Pi.
+ * Idempotent resume from stored refund id/txid; atomic claim so two
+ * admin clicks cannot double-pay. Never throws: failures are recorded
+ * as refund_status="failed" with the error, ready to retry.
+ */
+async function attemptRefund(ctx: Ctx, orderId: number): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  try {
+    const rows = await db
+      .select()
+      .from(schema.orders)
+      .where(eq(schema.orders.id, orderId))
+      .limit(1);
+    const order = rows[0];
+    if (!order || !order.refundStatus || order.refundStatus === "completed")
+      return;
+    if (!isVerifiedPaidOrder(order))
+      throw new Error("refund_not_verified_paid");
+    if (!order.buyerPiUid) throw new Error("buyer_no_pi_account");
+    const amount = order.refundAmountPi ?? order.amountPi;
+    const cfg = await piConfig(ctx);
+    if (!cfg.payoutsEnabled) throw new Error("payout_pending_seed");
+    const buyerRows = await db
+      .select()
+      .from(schema.users)
+      .where(eq(schema.users.piUid, order.buyerPiUid))
+      .limit(1);
+    const destination =
+      order.refundDestination ?? buyerRows[0]?.walletAddress ?? null;
+    if (!destination || !isValidPiWalletAddress(destination))
+      throw new Error("buyer_wallet_unknown");
+    if (!order.refundDestination) {
+      await db
+        .update(schema.orders)
+        .set({ refundDestination: destination })
+        .where(eq(schema.orders.id, orderId));
+    }
+    let refundId = order.refundId;
+    if (!refundId) {
+      const claimed = await db
+        .update(schema.orders)
+        .set({ refundStatus: "submitted", refundError: null })
+        .where(
+          and(
+            eq(schema.orders.id, orderId),
+            isNull(schema.orders.refundId),
+            or(
+              eq(schema.orders.refundStatus, "pending"),
+              eq(schema.orders.refundStatus, "failed"),
+            ),
+          ),
+        )
+        .returning({ id: schema.orders.id });
+      if (!claimed[0]) return;
+      const created = await piApi(ctx, "/payments", {
+        method: "POST",
+        body: {
+          payment: {
+            amount,
+            memo: `PiGigz refund for order #${orderId}`,
+            metadata: { orderId, type: "buyer_refund" },
+            uid: order.buyerPiUid,
+          },
+        },
+      });
+      refundId =
+        typeof created.identifier === "string" ? created.identifier : null;
+      if (!refundId) throw new Error(payoutErrorCode("pi_no_payout_id"));
+      await db
+        .update(schema.orders)
+        .set({ refundId, refundStatus: "submitted", refundError: null })
+        .where(eq(schema.orders.id, orderId));
+      const createdPayment = await getPiPayment(ctx, refundId).catch(
+        () => null,
+      );
+      const recordedTo = createdPayment?.to_address ?? null;
+      if (recordedTo && recordedTo !== destination) {
+        await cancelPiPaymentQuietly(ctx, refundId);
+        await db
+          .update(schema.orders)
+          .set({ refundId: null, refundStatus: "failed" })
+          .where(eq(schema.orders.id, orderId));
+        throw new Error(
+          payoutErrorCode("pi_wallet_not_visible", `to=${recordedTo.slice(0, 8)}…`),
+        );
+      }
+    }
+    let refundTxid = order.refundTxid;
+    if (!refundTxid) {
+      const submitted = await ctx.executePrivileged(privileged.piSubmitPayout, {
+        destination,
+        amountPi: amount,
+        paymentId: refundId,
+      });
+      refundTxid = submitted.txid;
+      await db
+        .update(schema.orders)
+        .set({ refundTxid, refundStatus: "submitted", refundError: null })
+        .where(eq(schema.orders.id, orderId));
+    }
+    const current = await getPiPayment(ctx, refundId).catch(() => null);
+    if (!current?.status.developer_completed) {
+      const done = await piApi(
+        ctx,
+        `/payments/${encodeURIComponent(refundId)}/complete`,
+        { method: "POST", body: { txid: refundTxid } },
+      );
+      if (piCompleteMarkedDone(done) === false)
+        throw new Error(payoutErrorCode("pi_complete_not_marked"));
+    }
+    await db
+      .update(schema.orders)
+      .set({
+        refundStatus: "completed",
+        refundError: null,
+        refundCompletedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(schema.orders.id, orderId),
+          ne(schema.orders.refundStatus, "completed"),
+        ),
+      );
+    await notify(ctx, {
+      userPiUid: order.buyerPiUid,
+      kind: "refund",
+      title: "تم رد مبلغ طلبك",
+      titleEn: "Your order was refunded",
+      body: `${amount} π رجعت لمحفظتك عن الطلب #${orderId}`,
+      bodyEn: `${amount} π was refunded to your wallet for order #${orderId}`,
+      refType: "order",
+      refId: orderId,
+    });
+  } catch (e) {
+    try {
+      await db
+        .update(schema.orders)
+        .set({ refundStatus: "failed", refundError: encodePayoutError(e) })
+        .where(
+          and(
+            eq(schema.orders.id, orderId),
+            or(
+              isNull(schema.orders.refundStatus),
+              ne(schema.orders.refundStatus, "completed"),
+            ),
+          ),
+        );
+    } catch {
+      /* refund stays tracked on the order and can be retried */
     }
   }
   ctx.invalidateQueries();
@@ -1168,6 +1513,12 @@ const orderShape = z.object({
   payoutSubmittedAt: z.string().nullable(),
   payoutCompletedAt: z.string().nullable(),
   deliveryNote: z.string().nullable(),
+  refundStatus: z
+    .enum(["pending", "submitted", "completed", "failed"])
+    .nullable(),
+  refundAmountPi: z.number().nullable(),
+  refundTxid: z.string().nullable(),
+  refundError: z.string().nullable(),
   createdAt: z.string(),
   deliveredAt: z.string().nullable(),
   completedAt: z.string().nullable(),
@@ -1263,9 +1614,13 @@ export const Actions = {
       category: categoryEnum.nullable().default(null),
       query: z.string().trim().max(120).default(""),
       limit: z.number().int().positive().max(100).default(50),
+      auth: piAuthShape.nullable().default(null),
     }),
     response: listGigsResponse,
     async handler(ctx, args): Promise<z.infer<typeof listGigsResponse>> {
+      // Paused gigs are private to their owner; the public marketplace
+      // only ever sees active gigs.
+      const viewer = args.auth ? await requirePiUser(ctx, args.auth) : null;
       const db = ctx.db<typeof schema>();
       const [gigRows, reviewRows, orderRows] = await Promise.all([
         db.select().from(schema.gigs).orderBy(desc(schema.gigs.id)),
@@ -1274,7 +1629,13 @@ export const Actions = {
       ]);
       const q = args.query.toLowerCase();
       const gigs = gigRows
-        .filter((g) => g.status !== "deleted")
+        .filter(
+          (g) =>
+            g.status === "active" ||
+            (g.status === "paused" &&
+              viewer != null &&
+              g.sellerPiUid === viewer.piUid),
+        )
         .filter((g) => (args.category ? g.category === args.category : true))
         .filter(
           (g) =>
@@ -1297,7 +1658,7 @@ export const Actions = {
       title: z.string().trim().min(3, "العنوان قصير جدًا").max(90),
       description: z.string().trim().min(10, "اكتب وصفًا أوضح لخدمتك").max(1200),
       category: categoryEnum,
-      pricePi: z.number().positive("السعر لازم يكون أكبر من صفر").max(100000),
+      pricePi: z.number().min(0.1, "السعر الأدنى 0.1 π").max(100000),
       deliveryDays: z.number().int().min(1).max(90),
       coverImage: z.string().trim().max(1000000).default(""),
       customCategory: z.string().trim().max(40).default(""),
@@ -1310,6 +1671,10 @@ export const Actions = {
       const custom = validateCustomCategory(args.category, args.customCategory);
       if (!custom.ok) throw new Error(custom.error);
       const db = ctx.db<typeof schema>();
+      const mine = await db.select({ id: schema.gigs.id }).from(schema.gigs)
+        .where(and(eq(schema.gigs.sellerPiUid, user.piUid), ne(schema.gigs.status, "deleted")));
+      if (mine.length >= 50)
+        throw new Error("وصلت للحد الأقصى 50 خدمة — امسح أو وقّف خدمة قديمة الأول");
       const result = await db
         .insert(schema.gigs)
         .values({
@@ -1370,7 +1735,7 @@ export const Actions = {
       title: z.string().trim().min(3, "العنوان قصير جدًا").max(90),
       description: z.string().trim().min(10, "اكتب وصفًا أوضح لخدمتك").max(1200),
       category: categoryEnum,
-      pricePi: z.number().positive("السعر لازم يكون أكبر من صفر").max(100000),
+      pricePi: z.number().min(0.1, "السعر الأدنى 0.1 π").max(100000),
       deliveryDays: z.number().int().min(1).max(90),
       coverImage: z.string().trim().max(1000000).default(""),
       removeCoverImage: z.boolean().default(false),
@@ -1575,6 +1940,10 @@ export const Actions = {
               ? o.payoutCompletedAt.toISOString()
               : null,
             deliveryNote: o.deliveryNote,
+            refundStatus: o.refundStatus ?? null,
+            refundAmountPi: o.refundAmountPi ?? null,
+            refundTxid: o.refundTxid ?? null,
+            refundError: o.refundError ?? null,
             createdAt: o.createdAt.toISOString(),
             deliveredAt: o.deliveredAt ? o.deliveredAt.toISOString() : null,
             completedAt: o.completedAt ? o.completedAt.toISOString() : null,
@@ -1678,34 +2047,24 @@ export const Actions = {
       // either. Fewer than 3 completed means 0% commission and the
       // freelancer gets the full escrowed amount; from the 4th on, the
       // stored 10% values stand.
-      let commissionPi = order.commissionPi;
-      let sellerNetPi = order.sellerNetPi;
-      if (order.sellerPiUid) {
-        const doneRows = await db
-          .select({ id: schema.orders.id })
-          .from(schema.orders)
-          .where(
-            and(
-              eq(schema.orders.sellerPiUid, order.sellerPiUid),
-              eq(schema.orders.status, "completed"),
-            ),
-          );
-        if (doneRows.length < FIRST_FREE_ORDERS) {
-          commissionPi = 0;
-          sellerNetPi = order.amountPi;
-        }
-      }
       const approved = await db
         .update(schema.orders)
-        .set({
-          status: "completed",
-          completedAt: new Date(),
-          commissionPi,
-          sellerNetPi,
-        })
+        .set({ status: "completed", completedAt: new Date() })
         .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, "delivered")))
         .returning({ id: schema.orders.id });
       if (!approved[0]) throw new Error("الطلب ده اتعتمد أو اتقفل قبل كده");
+      // First-3 promo, claimed atomically AFTER this order is completed
+      // so concurrent approvals cannot exceed 3 free orders.
+      let commissionPi = order.commissionPi;
+      let sellerNetPi = order.sellerNetPi;
+      if (await claimPromoSlot(ctx, order.sellerPiUid)) {
+        commissionPi = 0;
+        sellerNetPi = order.amountPi;
+        await db
+          .update(schema.orders)
+          .set({ commissionPi, sellerNetPi })
+          .where(eq(schema.orders.id, args.orderId));
+      }
       // Release the escrow: app_to_user payout to the freelancer (net of
       // the commission — 0% for the first 3 completed orders, 10% after).
       // Runs server-side only; failures are recorded on the order's payout
@@ -1791,6 +2150,7 @@ export const Actions = {
         payoutTxid: order.payoutTxid,
         sellerPiUid: order.sellerPiUid,
         sellerNetPi: order.sellerNetPi,
+        payoutDestination: order.payoutDestination,
       });
       ctx.invalidateQueries();
       return { ok: true, piCancelled };
@@ -1828,6 +2188,18 @@ export const Actions = {
         .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, "awaiting_delivery")))
         .returning({ id: schema.orders.id });
       if (!cancelled[0]) throw new Error("الطلب ده مينفعش يتلغي دلوقتي");
+      if (nextStatus === "disputed") {
+        await notify(ctx, {
+          userPiUid: order.sellerPiUid,
+          kind: "dispute",
+          title: "العميل طلب إلغاء واسترداد",
+          titleEn: "Buyer requested cancellation and refund",
+          body: `الطلب #${order.id} بقى في نزاع والمبلغ محجوز لحد ما الإدارة تحسم`,
+          bodyEn: `Order #${order.id} is disputed and escrow is held until admin resolves it`,
+          refType: "order",
+          refId: order.id,
+        });
+      }
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -1849,6 +2221,16 @@ export const Actions = {
         .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, order.status)))
         .returning({ id: schema.orders.id });
       if (!disputed[0]) throw new Error("حالة الطلب اتغيرت، حدّث الصفحة وحاول تاني");
+      await notify(ctx, {
+        userPiUid: order.buyerPiUid === user.piUid ? order.sellerPiUid : order.buyerPiUid,
+        kind: "dispute",
+        title: "اتفتح نزاع على طلب",
+        titleEn: "A dispute was opened on an order",
+        body: `الطلب #${order.id} في نزاع والمبلغ محجوز لحد ما الإدارة تحسم`,
+        bodyEn: `Order #${order.id} is disputed and escrow is held until admin resolves it`,
+        refType: "order",
+        refId: order.id,
+      });
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -1884,14 +2266,108 @@ export const Actions = {
           .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, "disputed")))
           .returning({ id: schema.orders.id });
         if (!done[0]) throw new Error("حالة الطلب اتغيرت");
+        if (await claimPromoSlot(ctx, order.sellerPiUid)) {
+          await db.update(schema.orders)
+            .set({ commissionPi: 0, sellerNetPi: order.amountPi })
+            .where(eq(schema.orders.id, args.orderId));
+        }
         await attemptPayout(ctx, args.orderId);
       } else {
+        const buyerRows = await db.select().from(schema.users)
+          .where(eq(schema.users.piUid, order.buyerPiUid ?? "")).limit(1);
         const done = await db.update(schema.orders)
-          .set({ status: "cancelled", payoutStatus: "failed", payoutError: "refund_pending_admin" })
+          .set({
+            status: "cancelled",
+            payoutStatus: "failed",
+            payoutError: "refund_pending_admin",
+            refundStatus: "pending",
+            refundAmountPi: order.amountPi,
+            refundDestination: buyerRows[0]?.walletAddress ?? null,
+            refundRequestedAt: new Date(),
+            refundError: null,
+          })
           .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, "disputed")))
           .returning({ id: schema.orders.id });
         if (!done[0]) throw new Error("حالة الطلب اتغيرت");
+        await notify(ctx, {
+          userPiUid: order.buyerPiUid,
+          kind: "refund",
+          title: "الاسترداد بتاعك قيد التنفيذ",
+          titleEn: "Your refund is being processed",
+          body: `${order.amountPi} π هترجع لمحفظتك عن الطلب #${order.id}`,
+          bodyEn: `${order.amountPi} π will be refunded to your wallet for order #${order.id}`,
+          refType: "order",
+          refId: order.id,
+        });
       }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  executeRefund: defineAction({
+    description:
+      "Admin only: executes a tracked refund-pending order back to the buyer via app_to_user. Idempotent and double-pay-proof; does nothing until payouts are enabled (outgoing wallet + keys + Mainnet gate).",
+    request: z.object({
+      auth: piAuthShape,
+      orderId: z.number().int().positive(),
+    }),
+    response: okResponse,
+    privileged: [
+      privileged.piConfig,
+      privileged.piApi,
+      privileged.piSubmitPayout,
+      privileged.verifyPayoutTx,
+    ],
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const user = await requirePiUser(ctx, args.auth);
+      if (!isAdminUser(user)) throw new Error("تنفيذ الاسترداد من صلاحيات الأدمن بس");
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.orders)
+        .where(eq(schema.orders.id, args.orderId)).limit(1);
+      const order = rows[0];
+      if (!order) throw new Error("الطلب مش موجود");
+      if (!order.refundStatus) throw new Error("الطلب ده مفيهوش استرداد مستحق");
+      if (order.refundStatus === "completed") return { ok: true };
+      await attemptRefund(ctx, args.orderId);
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setRefundDestination: defineAction({
+    description:
+      "Admin only: records the buyer's refund wallet when none is on file (checksum-validated, audited). Blocked once a refund transaction exists.",
+    request: z.object({
+      auth: piAuthShape,
+      orderId: z.number().int().positive(),
+      walletAddress: z.string().trim().max(64),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const user = await requirePiUser(ctx, args.auth);
+      if (!isAdminUser(user)) throw new Error("تحديد محفظة الاسترداد من صلاحيات الأدمن بس");
+      if (!isValidPiWalletAddress(args.walletAddress))
+        throw new Error("عنوان المحفظة مش صحيح — راجع الحروف والرقم الأخير");
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.orders)
+        .where(eq(schema.orders.id, args.orderId)).limit(1);
+      const order = rows[0];
+      if (!order) throw new Error("الطلب مش موجود");
+      if (!order.refundStatus || order.refundStatus === "completed")
+        throw new Error("الطلب ده مفيهوش استرداد قيد التنفيذ");
+      if (order.refundTxid)
+        throw new Error("معاملة الاسترداد اتبعتت خلاص، مينفعش تغيير المحفظة");
+      await db.update(schema.orders)
+        .set({ refundDestination: args.walletAddress, refundError: null })
+        .where(eq(schema.orders.id, args.orderId));
+      await db.insert(schema.walletAddressChanges).values({
+        piUid: order.buyerPiUid ?? `order:${order.id}`,
+        oldAddress: order.refundDestination,
+        newAddress: args.walletAddress,
+        source: "admin_refund",
+        createdAt: new Date(),
+      });
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -1992,12 +2468,14 @@ export const Actions = {
       const user = await requirePiUser(ctx, args.auth);
       await loadOrderParty(ctx, user, args.orderId);
       const db = ctx.db<typeof schema>();
-      const rows = await db
-        .select()
-        .from(schema.messages)
-        .where(eq(schema.messages.orderId, args.orderId))
-        .orderBy(schema.messages.id)
-        .limit(200);
+      const rows = (
+        await db
+          .select()
+          .from(schema.messages)
+          .where(eq(schema.messages.orderId, args.orderId))
+          .orderBy(desc(schema.messages.id))
+          .limit(200)
+      ).reverse();
       return {
         messages: rows.map((m) => ({
           id: m.id,
@@ -2266,8 +2744,12 @@ export const Actions = {
         .update(schema.suggestionThreads)
         .set({
           status: admin ? "answered" : "open",
-          unreadAdmin: admin ? thread.unreadAdmin : thread.unreadAdmin + 1,
-          unreadOwner: admin ? thread.unreadOwner + 1 : thread.unreadOwner,
+          unreadAdmin: admin
+            ? thread.unreadAdmin
+            : sql`${schema.suggestionThreads.unreadAdmin} + 1`,
+          unreadOwner: admin
+            ? sql`${schema.suggestionThreads.unreadOwner} + 1`
+            : thread.unreadOwner,
           lastMessageAt: now,
         })
         .where(eq(schema.suggestionThreads.id, args.threadId));
@@ -2377,7 +2859,17 @@ export const Actions = {
           read: n.read === 1,
           createdAt: n.createdAt.toISOString(),
         })),
-        unreadCount: rows.filter((n) => n.read === 0).length,
+        unreadCount: (
+          await db
+            .select({ id: schema.notifications.id })
+            .from(schema.notifications)
+            .where(
+              and(
+                eq(schema.notifications.userPiUid, user.piUid),
+                eq(schema.notifications.read, 0),
+              ),
+            )
+        ).length,
       };
     },
   }),
@@ -2586,7 +3078,9 @@ export const Actions = {
         reviewCount: seller.reviewCount,
         verifiedBadge: seller.verified,
         rank: seller.rank,
-        gigs: gigRows.map((g) => {
+        gigs: gigRows
+          .filter((g) => g.status !== "deleted")
+          .map((g) => {
           const rs = myReviews.filter((r) => r.gigId === g.id);
           const os = orderRows.filter((o) => o.gigId === g.id);
           return {
@@ -2612,8 +3106,8 @@ export const Actions = {
             sellerCompletedOrders: seller.completedOrders,
             sellerVerified: seller.verified,
             sellerRank: seller.rank,
-          };
-        }),
+            };
+          }),
         portfolio: portfolioRows.map((p) => ({
           id: p.id,
           title: p.title,
@@ -2677,6 +3171,11 @@ export const Actions = {
       const image = validateImageDataUrl(args.imageDataUrl);
       if (!image.ok) throw new Error(image.error);
       const db = ctx.db<typeof schema>();
+      const mine = await db.select({ id: schema.portfolioItems.id })
+        .from(schema.portfolioItems)
+        .where(eq(schema.portfolioItems.ownerPiUid, user.piUid));
+      if (mine.length >= 50)
+        throw new Error("وصلت للحد الأقصى 50 عمل في معرضك");
       const result = await db
         .insert(schema.portfolioItems)
         .values({
@@ -2833,16 +3332,22 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const [reqRows, offerRows] = await Promise.all([
-        db
-          .select()
-          .from(schema.jobRequests)
-          .orderBy(desc(schema.jobRequests.id))
-          .limit(args.limit),
+        args.status
+          ? db
+              .select()
+              .from(schema.jobRequests)
+              .where(eq(schema.jobRequests.status, args.status))
+              .orderBy(desc(schema.jobRequests.id))
+              .limit(args.limit)
+          : db
+              .select()
+              .from(schema.jobRequests)
+              .orderBy(desc(schema.jobRequests.id))
+              .limit(args.limit),
         db.select().from(schema.offers),
       ]);
       return {
         requests: reqRows
-          .filter((r) => (args.status ? r.status === args.status : true))
           .map((r) => ({
             id: r.id,
             buyerName: r.buyerName,
@@ -2868,7 +3373,7 @@ export const Actions = {
       title: z.string().trim().min(3, "العنوان قصير جدًا").max(90),
       description: z.string().trim().min(10, "اكتب وصفًا أوضح لطلب الشغل").max(1500),
       category: categoryEnum,
-      budgetPi: z.number().positive("الميزانية لازم تكون أكبر من صفر").max(100000),
+      budgetPi: z.number().min(0.1, "الميزانية الأدنى 0.1 π").max(100000),
       durationDays: z.number().int().min(1).max(180),
     }),
     response: z.object({ id: z.number() }),
@@ -2988,7 +3493,7 @@ export const Actions = {
     request: z.object({
       auth: piAuthShape,
       jobRequestId: z.number().int().positive(),
-      pricePi: z.number().positive("السعر لازم يكون أكبر من صفر").max(100000),
+      pricePi: z.number().min(0.1, "السعر الأدنى 0.1 π").max(100000),
       deliveryDays: z.number().int().min(1).max(180),
       message: z.string().trim().min(5, "اكتب رسالة مختصرة للعميل").max(800),
     }),
@@ -3007,6 +3512,15 @@ export const Actions = {
       if (!req.buyerPiUid) throw new Error("طلب الشغل ده قديم ومش مربوط بحساب Pi");
       if (req.buyerPiUid === user.piUid)
         throw new Error("مينفعش تقدّم عرض على طلب الشغل بتاعك");
+      const dup = await db.select({ id: schema.offers.id }).from(schema.offers)
+        .where(and(
+          eq(schema.offers.jobRequestId, req.id),
+          eq(schema.offers.sellerPiUid, user.piUid),
+          eq(schema.offers.status, "pending"),
+        ))
+        .limit(1);
+      if (dup[0])
+        throw new Error("إنت مقدّم عرض على الطلب ده خلاص — عرض واحد لكل فريلانسر");
       const result = await db
         .insert(schema.offers)
         .values({
@@ -3158,6 +3672,7 @@ export const Actions = {
       boughtCompleted: z.number(),
       boughtPending: z.number(),
       walletAddress: z.string().nullable(),
+      walletSource: z.enum(["pi", "manual"]).nullable(),
       /** Payment receipts, newest first: escrow payments the user made as
        *  buyer and payouts released to them as freelancer, each with its
        *  amount, time, blockchain txid (null when simulated) and status. */
@@ -3186,11 +3701,17 @@ export const Actions = {
       const bought = orderRows.filter((o) => o.buyerPiUid === user.piUid);
       const soldDone = sold.filter((o) => o.status === "completed");
       const soldPending = sold.filter(
-        (o) => o.status === "awaiting_delivery" || o.status === "delivered",
+        (o) =>
+          o.status === "awaiting_delivery" ||
+          o.status === "delivered" ||
+          o.status === "disputed",
       );
       const boughtDone = bought.filter((o) => o.status === "completed");
       const boughtPending = bought.filter(
-        (o) => o.status === "awaiting_delivery" || o.status === "delivered",
+        (o) =>
+          o.status === "awaiting_delivery" ||
+          o.status === "delivered" ||
+          o.status === "disputed",
       );
       const gigRows = await db.select().from(schema.gigs);
       const gigTitle = (o: (typeof orderRows)[number]) =>
@@ -3249,28 +3770,64 @@ export const Actions = {
         boughtCompleted: boughtDone.length,
         boughtPending: boughtPending.length,
         walletAddress: userRows[0]?.walletAddress ?? null,
+        walletSource: userRows[0]?.walletSource ?? null,
       };
     },
   }),
 
   setWalletAddress: defineAction({
     description:
-      "Saves the signed-in user's own Pi wallet address for app_to_user payouts, for when Pi did not return it via the wallet_address scope. One wallet per account: saving replaces the stored address (edit) — it never adds a second one.",
+      "Saves the signed-in user's own Pi wallet address for app_to_user payouts, for when Pi did not return it via the wallet_address scope. Checksum-validated; changing an existing address needs explicit confirmation, is audited, and is blocked while a payout is in flight.",
     request: z.object({
       auth: piAuthShape,
-      walletAddress: z
-        .string()
-        .trim()
-        .regex(/^G[A-Z2-7]{55}$/, "عنوان المحفظة مش صحيح — لازم يبدأ بـ G ويكون 56 حرف"),
+      walletAddress: z.string().trim().max(64),
+      confirmed: z.boolean().default(false),
     }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const user = await requirePiUser(ctx, args.auth);
+      if (!isValidPiWalletAddress(args.walletAddress))
+        throw new Error(
+          "عنوان المحفظة مش صحيح — لازم يبدأ بـ G ويكون 56 حرف وآخر حروف سليمة، انسخه من محفظة Pi زي ما هو",
+        );
       const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.users)
+        .where(eq(schema.users.id, user.id)).limit(1);
+      const current = rows[0]?.walletAddress ?? null;
+      if (current === args.walletAddress) return { ok: true };
+      if (current && !args.confirmed)
+        throw new Error("wallet_change_needs_confirmation");
+      const inFlight = await db.select({ id: schema.orders.id })
+        .from(schema.orders)
+        .where(and(
+          eq(schema.orders.sellerPiUid, user.piUid),
+          eq(schema.orders.status, "completed"),
+          or(
+            eq(schema.orders.payoutStatus, "pending"),
+            eq(schema.orders.payoutStatus, "submitted"),
+          ),
+        ))
+        .limit(1);
+      if (inFlight[0])
+        throw new Error(
+          "في دفعة مستحقة بتتنفذ دلوقتي — تغيير المحفظة مقفول لحد ما تخلص عشان الفلوس متروحش مكان غلط",
+        );
+      const now = new Date();
       await db
         .update(schema.users)
-        .set({ walletAddress: args.walletAddress })
+        .set({
+          walletAddress: args.walletAddress,
+          walletSource: "manual",
+          walletUpdatedAt: now,
+        })
         .where(eq(schema.users.id, user.id));
+      await db.insert(schema.walletAddressChanges).values({
+        piUid: user.piUid,
+        oldAddress: current,
+        newAddress: args.walletAddress,
+        source: "manual",
+        createdAt: now,
+      });
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -3284,10 +3841,35 @@ export const Actions = {
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const user = await requirePiUser(ctx, args.auth);
       const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.users)
+        .where(eq(schema.users.id, user.id)).limit(1);
+      const inFlight = await db.select({ id: schema.orders.id })
+        .from(schema.orders)
+        .where(and(
+          eq(schema.orders.sellerPiUid, user.piUid),
+          eq(schema.orders.status, "completed"),
+          or(
+            eq(schema.orders.payoutStatus, "pending"),
+            eq(schema.orders.payoutStatus, "submitted"),
+          ),
+        ))
+        .limit(1);
+      if (inFlight[0])
+        throw new Error(
+          "في دفعة مستحقة بتتنفذ دلوقتي — شيل المحفظة مقفول لحد ما تخلص",
+        );
+      const now = new Date();
       await db
         .update(schema.users)
-        .set({ walletAddress: null })
+        .set({ walletAddress: null, walletSource: null, walletUpdatedAt: now })
         .where(eq(schema.users.id, user.id));
+      await db.insert(schema.walletAddressChanges).values({
+        piUid: user.piUid,
+        oldAddress: rows[0]?.walletAddress ?? null,
+        newAddress: null,
+        source: "remove",
+        createdAt: now,
+      });
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -3300,13 +3882,19 @@ export const Actions = {
     response: z.object({
       realPayments: z.boolean(),
       realPayouts: z.boolean(),
+      network: z.enum(["testnet", "mainnet"]),
     }),
     privileged: [privileged.piConfig],
-    async handler(ctx): Promise<{ realPayments: boolean; realPayouts: boolean }> {
+    async handler(ctx): Promise<{
+      realPayments: boolean;
+      realPayouts: boolean;
+      network: "testnet" | "mainnet";
+    }> {
       const cfg = await piConfig(ctx);
       return {
         realPayments: cfg.paymentsEnabled,
         realPayouts: cfg.payoutsEnabled,
+        network: cfg.network,
       };
     },
   }),
@@ -3389,6 +3977,21 @@ export const Actions = {
         offerId = offer.id;
         brief = req.description;
         memoTitle = req.title;
+      }
+      if (amountPi < 0.1) throw new Error("المبلغ أقل من الحد الأدنى للدفع 0.1 π");
+      if (offerId != null) {
+        const active = await db.select({ id: schema.paymentIntents.id })
+          .from(schema.paymentIntents)
+          .where(and(
+            eq(schema.paymentIntents.offerId, offerId),
+            or(
+              eq(schema.paymentIntents.status, "awaiting_payment"),
+              eq(schema.paymentIntents.status, "approved"),
+            ),
+          ))
+          .limit(1);
+        if (active[0])
+          throw new Error("في دفعة شغالة على العرض ده خلاص — كمّلها أو استنى لما تنتهي");
       }
       const commissionPi = roundPi(amountPi * COMMISSION_RATE);
       const sellerNetPi = roundPi(amountPi - commissionPi);
@@ -3562,14 +4165,13 @@ export const Actions = {
         throw new Error("الدفعة لسه متوافقش عليها من السيرفر");
       if (payment.transaction?.txid !== args.txid)
         throw new Error("رقم عملية البلوكتشين مش متطابق مع الدفعة");
-      const [otherIntent, otherOrder] = await Promise.all([
-        db.select({ id: schema.paymentIntents.id }).from(schema.paymentIntents)
-          .where(and(or(eq(schema.paymentIntents.piPaymentId, args.paymentId), eq(schema.paymentIntents.piTxid, args.txid)), ne(schema.paymentIntents.id, intent.id))).limit(1),
-        db.select({ id: schema.orders.id }).from(schema.orders)
-          .where(or(eq(schema.orders.piPaymentId, args.paymentId), eq(schema.orders.piTxid, args.txid))).limit(1),
-      ]);
-      if (otherIntent[0] || otherOrder[0])
+      const otherIntent = await db.select({ id: schema.paymentIntents.id }).from(schema.paymentIntents)
+        .where(and(or(eq(schema.paymentIntents.piPaymentId, args.paymentId), eq(schema.paymentIntents.piTxid, args.txid)), ne(schema.paymentIntents.id, intent.id))).limit(1);
+      if (otherIntent[0])
         throw new Error("الدفعة دي مستخدمة في طلب تاني قبل كده");
+      // An order already carrying this payment id is THIS intent's order
+      // (fulfillment landed, the intent link write was lost): fulfillIntent
+      // returns and re-links it instead of stranding a paid buyer.
 
       if (!payment.status.developer_completed) {
         await piApi(ctx, `/payments/${encodeURIComponent(args.paymentId)}/complete`, {
@@ -3671,7 +4273,9 @@ export const Actions = {
       const payment = await getPiPayment(ctx, args.paymentId);
       if (payment.user_uid !== user.piUid)
         throw new Error("الدفعة المعلّقة دي مش بتاعة حسابك");
-      if (payment.status.developer_completed)
+      // Only buyer->app payments are resolved here. An app_to_user payout
+      // must never be cancelled/completed through this path.
+      if (payment.direction !== "user_to_app")
         return { ok: true, resolution: "already_done", orderId: null };
       if (payment.status.cancelled || payment.status.user_cancelled)
         return { ok: true, resolution: "already_done", orderId: null };
@@ -3683,6 +4287,27 @@ export const Actions = {
         .where(eq(schema.paymentIntents.piPaymentId, args.paymentId))
         .limit(1);
       const intent = intentRows[0];
+      if (payment.status.developer_completed) {
+        // Completed on Pi but the order may never have been created
+        // (crash between complete and fulfill): create/link it now so
+        // escrowed money is never orphaned.
+        if (
+          intent &&
+          intent.buyerPiUid === user.piUid &&
+          payment.transaction?.txid &&
+          roundPi(payment.amount) === intent.amountPi &&
+          Number(payment.metadata?.intentId) === intent.id
+        ) {
+          const ready: PaymentIntentRow = {
+            ...intent,
+            piTxid: payment.transaction.txid,
+          };
+          const done = await fulfillIntent(ctx, ready);
+          ctx.invalidateQueries();
+          return { ok: true, resolution: "completed", orderId: done.orderId };
+        }
+        return { ok: true, resolution: "already_done", orderId: null };
+      }
       if (intent) {
         const metaIntent = payment.metadata?.intentId;
         if (
@@ -3767,7 +4392,9 @@ export const Actions = {
         db.select().from(schema.gigs),
         db.select().from(schema.orders),
       ]);
-      const completed = orderRows.filter((o) => o.status === "completed");
+      const completed = orderRows.filter(
+        (o) => o.status === "completed" && isVerifiedPaidOrder(o),
+      );
       return {
         gigCount: gigRows.filter((g) => g.status === "active").length,
         orderCount: orderRows.filter((o) => o.status !== "cancelled").length,

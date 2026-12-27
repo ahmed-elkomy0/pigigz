@@ -31,6 +31,7 @@ export const privileged = definePrivilegedContracts({
     response: z.object({
       paymentsEnabled: z.boolean(),
       payoutsEnabled: z.boolean(),
+      network: z.enum(["testnet", "mainnet"]),
     }),
   },
   piApi: {
@@ -175,10 +176,22 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   piConfig() {
     const apiKey = serverEnv("PI_NETWORK_API_KEY");
     const seed = serverEnv("PI_WALLET_SEED");
-    return { paymentsEnabled: !!apiKey, payoutsEnabled: !!(apiKey && seed) };
+    // Mainnet money gate (2026-12-27): on Mainnet, keys alone never turn
+    // real money on. The operator must ALSO set PIGIGZ_MAINNET_MONEY=1
+    // as a deliberate, separate act after listing/outgoing-wallet steps.
+    // Testnet is unaffected so A2U recipient testing keeps working.
+    const mainnetGateOpen =
+      !IS_MAINNET || serverEnv("PIGIGZ_MAINNET_MONEY") === "1";
+    return {
+      paymentsEnabled: !!apiKey && mainnetGateOpen,
+      payoutsEnabled: !!(apiKey && seed) && mainnetGateOpen,
+      network: IS_MAINNET ? ("mainnet" as const) : ("testnet" as const),
+    };
   },
 
   async piApi({ path, method, body }) {
+    if (IS_MAINNET && serverEnv("PIGIGZ_MAINNET_MONEY") !== "1")
+      throw new Error("pi_payments_disabled");
     const apiKey = serverEnv("PI_NETWORK_API_KEY");
     if (!apiKey)
       throw new Error(
@@ -207,6 +220,8 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   },
 
   async piSubmitPayout({ destination, amountPi, paymentId }) {
+    if (IS_MAINNET && serverEnv("PIGIGZ_MAINNET_MONEY") !== "1")
+      throw new Error("pi_payments_disabled");
     const seed = serverEnv("PI_WALLET_SEED");
     if (!seed)
       throw new Error(
@@ -228,6 +243,55 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
         );
       }
       throw e;
+    }
+    // Double-pay guard (2026-12-27): a previous attempt may have landed
+    // on-chain while its response (or our DB write of the txid) was lost.
+    // The payout memo is the Pi payment id, unique per order/refund, so
+    // search the app wallet's recent transactions for that memo BEFORE
+    // submitting anything. A matching tx is adopted, never duplicated;
+    // a memo match with different destination/amount aborts loudly.
+    // If the search itself fails we do not submit blind.
+    {
+      type TxPage = {
+        records: Array<{
+          hash?: string;
+          memo?: string;
+          memo_type?: string;
+          source_account?: string;
+        }>;
+        next?: () => Promise<TxPage>;
+      };
+      let page = (await horizon
+        .transactions()
+        .forAccount(source.publicKey())
+        .order("desc")
+        .limit(200)
+        .call()) as unknown as TxPage;
+      for (let i = 0; i < 3 && page; i++) {
+        for (const rec of page.records ?? []) {
+          if (rec.memo_type !== "text" || rec.memo !== paymentId) continue;
+          if (rec.source_account !== source.publicKey() || !rec.hash)
+            throw new Error("chain_tx_mismatch:bad_source");
+          const ops = await horizon.operations().forTransaction(rec.hash).call();
+          const payments = (
+            (ops as unknown as { records?: unknown[] }).records ?? []
+          ).filter((r) => {
+            const o = r as { type?: string; asset_type?: string };
+            return o.type === "payment" && o.asset_type === "native";
+          }) as Array<{ from?: string; to?: string; amount?: string }>;
+          const op = payments[0];
+          if (
+            payments.length !== 1 ||
+            !op ||
+            op.from !== source.publicKey() ||
+            op.to !== destination ||
+            Math.abs(Number(op.amount) - amountPi) > 1e-7
+          )
+            throw new Error("chain_tx_mismatch:existing_memo_tx_differs");
+          return { txid: rec.hash };
+        }
+        page = page.next ? await page.next() : (null as unknown as TxPage);
+      }
     }
     const account = await horizon.loadAccount(source.publicKey());
     let fee = "100000";
@@ -301,8 +365,12 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
           amount?: string;
         };
         if (rec.type === "payment" && rec.asset_type === "native") {
+          if (op) {
+            // More than one native payment: not a payout tx we made.
+            op = { from: "multiple", to: "multiple", amount: "0" };
+            break;
+          }
           op = { from: rec.from, to: rec.to, amount: rec.amount };
-          break;
         }
       }
     } catch {
@@ -310,7 +378,8 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     }
     const tx: PayoutTxRecord = {
       found: true,
-      source: txRecord.source_account,
+      source:
+        op && op.from !== source ? `op_from:${op.from ?? "none"}` : txRecord.source_account,
       destination: op?.to,
       amount: op?.amount,
       memo: txRecord.memo,

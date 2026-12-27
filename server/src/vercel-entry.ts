@@ -233,6 +233,8 @@ const ALLOWED_ACTIONS = new Set([
   "cancelOrder",
   "disputeOrder",
   "resolveDispute",
+  "executeRefund",
+  "setRefundDestination",
   "addReview",
   "listReviews",
   "listMessages",
@@ -272,6 +274,95 @@ const ALLOWED_ACTIONS = new Set([
   "getStats",
 ]);
 
+/* ------------------------------------------------------------------ */
+/* Rate limiting (2026-12-27)                                          */
+/*                                                                     */
+/* Fixed-window per-IP limits by action class. In-memory per function  */
+/* instance: not a global quota, but it stops single-source floods     */
+/* (credential/token guessing, spam creation, payout hammering) cold.  */
+/* Pi token verification itself is the auth wall; this bounds abuse    */
+/* of the public reads and the money-adjacent actions.                 */
+/* ------------------------------------------------------------------ */
+
+const RATE_LIMITS: Record<string, { max: number; windowMs: number }> = {
+  public: { max: 180, windowMs: 60_000 },
+  auth: { max: 90, windowMs: 60_000 },
+  sensitive: { max: 24, windowMs: 60_000 },
+  create: { max: 30, windowMs: 60_000 },
+};
+const PUBLIC_ACTIONS = new Set([
+  "listGigs",
+  "listReviews",
+  "listJobRequests",
+  "listOffers",
+  "getFreelancerProfile",
+  "listPortfolioItems",
+  "getPaymentConfig",
+  "getStats",
+]);
+const SENSITIVE_ACTIONS = new Set([
+  "preparePayment",
+  "approvePayment",
+  "completePayment",
+  "failPayment",
+  "resolveIncompletePayment",
+  "retryPayout",
+  "recoverPayoutFromChain",
+  "executeRefund",
+  "setRefundDestination",
+  "resolveDispute",
+  "setWalletAddress",
+  "removeWalletAddress",
+  "createOrder",
+  "acceptOffer",
+  "approveOrder",
+]);
+const CREATE_ACTIONS = new Set([
+  "createGig",
+  "createJobRequest",
+  "createOffer",
+  "addPortfolioItem",
+  "sendSuggestion",
+  "sendMessage",
+  "replySuggestion",
+  "addReview",
+]);
+
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function rateLimitClass(action: string): string {
+  if (SENSITIVE_ACTIONS.has(action)) return "sensitive";
+  if (CREATE_ACTIONS.has(action)) return "create";
+  if (PUBLIC_ACTIONS.has(action)) return "public";
+  return "auth";
+}
+
+/** Returns retry-after seconds when limited, else null. */
+function checkRateLimit(ip: string, action: string): number | null {
+  const cls = rateLimitClass(action);
+  const limit = RATE_LIMITS[cls] ?? RATE_LIMITS.auth!;
+  const key = `${cls}:${ip}`;
+  const now = Date.now();
+  if (rateBuckets.size > 5000) {
+    for (const [k, v] of rateBuckets) if (v.resetAt <= now) rateBuckets.delete(k);
+  }
+  const bucket = rateBuckets.get(key);
+  if (!bucket || bucket.resetAt <= now) {
+    rateBuckets.set(key, { count: 1, resetAt: now + limit.windowMs });
+    return null;
+  }
+  bucket.count += 1;
+  if (bucket.count > limit.max)
+    return Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+  return null;
+}
+
+function clientIp(req: NodeRequest): string {
+  const fwd = req.headers["x-forwarded-for"];
+  const first = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(",")[0]?.trim();
+  return first || "unknown";
+}
+
 async function dispatch(
   actionName: string,
   rawArgs: unknown,
@@ -299,12 +390,8 @@ async function dispatch(
   try {
     db = await getDb();
   } catch (err) {
-    return {
-      status: 500,
-      body: {
-        error: `database unavailable: ${err instanceof Error ? err.message : String(err)}`,
-      },
-    };
+    console.error("[pigigz] database unavailable:", err);
+    return { status: 500, body: { error: "الخدمة مش متاحة دلوقتي، حاول تاني بعد شوية" } };
   }
   let result: unknown;
   try {
@@ -381,6 +468,16 @@ export default async function handler(
     }
     if (!payload || typeof payload.action !== "string") {
       sendJson(res, 400, { error: "missing action name" });
+      return;
+    }
+    const retryAfter = checkRateLimit(clientIp(req), payload.action);
+    if (retryAfter != null) {
+      res.writeHead(429, {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+        "retry-after": String(retryAfter),
+      });
+      res.end(JSON.stringify({ error: "طلبات كتير بسرعة — استنى شوية وحاول تاني" }));
       return;
     }
     const { status, body } = await dispatch(payload.action, payload.args ?? {});

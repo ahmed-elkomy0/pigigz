@@ -99,6 +99,13 @@
       "when": 1798213749871,
       "tag": "0014_security_hardening",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1798387200000,
+      "tag": "0015_mainnet_readiness",
+      "breakpoints": true
     }
   ]
 }

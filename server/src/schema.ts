@@ -77,6 +77,11 @@ export const users = sqliteTable("users", {
   username: text("username").notNull(),
   /** Pi wallet address, captured when the user grants the wallet_address scope at login. Needed as the on-chain destination for app_to_user payouts. */
   walletAddress: text("wallet_address"),
+  /** "pi" = returned by Pi itself (ownership-proven), "manual" = typed by the user (checksum-validated, confirmed, audited). */
+  walletSource: text("wallet_source", { enum: ["pi", "manual"] }),
+  walletUpdatedAt: integer("wallet_updated_at", { mode: "timestamp_ms" }),
+  /** Atomic counter of first-3-orders promo slots claimed (race-proof). */
+  promoFreeUsed: integer("promo_free_used").notNull().default(0),
   bio: text("bio"),
   city: text("city", { enum: CITY_KEYS }),
   verified: integer("verified").notNull().default(0),
@@ -167,6 +172,25 @@ export const orders = sqliteTable("orders", {
   /** When the payout completed (or was simulated-released) — receipt time. */
   payoutCompletedAt: integer("payout_completed_at", { mode: "timestamp_ms" }),
   deliveryNote: text("delivery_note"),
+  /** Seller wallet snapshot taken when the payout is first claimed; later wallet edits never redirect an in-flight payout. */
+  payoutDestination: text("payout_destination"),
+  /**
+   * Refund state machine (2026-12-27): null = no refund owed. "pending"
+   * is set the moment a dispute resolves to the buyer (or a paid intent
+   * cannot be fulfilled) and only executeRefund (admin, payouts enabled)
+   * moves it pending -> submitted -> completed, with unique refund
+   * id/txid so it can never be paid twice or silently lost.
+   */
+  refundStatus: text("refund_status", {
+    enum: ["pending", "submitted", "completed", "failed"],
+  }),
+  refundId: text("refund_id").unique(),
+  refundTxid: text("refund_txid").unique(),
+  refundAmountPi: real("refund_amount_pi"),
+  refundDestination: text("refund_destination"),
+  refundError: text("refund_error"),
+  refundRequestedAt: integer("refund_requested_at", { mode: "timestamp_ms" }),
+  refundCompletedAt: integer("refund_completed_at", { mode: "timestamp_ms" }),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -347,6 +371,8 @@ export const notifications = sqliteTable("notifications", {
       "order_approved",
       "new_offer",
       "suggestion_reply",
+      "dispute",
+      "refund",
     ],
   }).notNull(),
   title: text("title").notNull(),
@@ -375,6 +401,18 @@ export const favorites = sqliteTable("favorites", {
   gigId: integer("gig_id")
     .notNull()
     .references(() => gigs.id),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+/** Append-only audit of every payout-wallet change (manual, Pi-proven, removal). */
+export const walletAddressChanges = sqliteTable("wallet_address_changes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  piUid: text("pi_uid").notNull(),
+  oldAddress: text("old_address"),
+  newAddress: text("new_address"),
+  source: text("source").notNull(),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),

@@ -7,6 +7,7 @@ export const privileged = definePrivilegedContracts({
     response: z.object({
       paymentsEnabled: z.boolean(),
       payoutsEnabled: z.boolean(),
+      network: z.enum(["testnet", "mainnet"]),
     }),
   },
   piApi: {
