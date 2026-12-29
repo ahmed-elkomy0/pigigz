@@ -143,6 +143,8 @@ export function stellarFailureDetail(e: unknown): string {
  */
 export type PayoutTxRecord = {
   found: boolean;
+  /** Horizon `successful` flag: a failed tx lists its operations but moved no money. */
+  successful?: boolean;
   source?: string;
   destination?: string;
   amount?: string;
@@ -161,6 +163,9 @@ export function matchPayoutTx(
     mismatches.push("tx_not_found");
     return { ok: false, mismatches };
   }
+  // A failed on-chain tx still appears on Horizon with its operations,
+  // but no Pi moved — it must never count as a paid payout/refund.
+  if (tx.successful === false) mismatches.push("tx_failed");
   if (tx.source !== expected.source) mismatches.push("bad_source");
   if (tx.destination !== expected.destination)
     mismatches.push("bad_destination");
@@ -229,6 +234,8 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       );
     const horizon = new Horizon.Server(PI_HORIZON_URL);
     const source = Keypair.fromSecret(seed);
+    if (destination === source.publicKey())
+      throw new Error("chain_tx_mismatch:destination_is_app_wallet");
     // Wallet-existence check (2026-12-01): a seller must create/activate
     // their Pi wallet on-chain BEFORE the payout is attempted — submitting
     // to a nonexistent account fails with a cryptic 400. Fail here with a
@@ -258,6 +265,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
           memo?: string;
           memo_type?: string;
           source_account?: string;
+          successful?: boolean;
         }>;
         next?: () => Promise<TxPage>;
       };
@@ -267,11 +275,14 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
         .order("desc")
         .limit(200)
         .call()) as unknown as TxPage;
-      for (let i = 0; i < 3 && page; i++) {
+      for (let i = 0; i < 10 && page; i++) {
         for (const rec of page.records ?? []) {
           if (rec.memo_type !== "text" || rec.memo !== paymentId) continue;
-          if (rec.source_account !== source.publicKey() || !rec.hash)
-            throw new Error("chain_tx_mismatch:bad_source");
+          // Someone else's tx carrying our memo (the payment id is not a
+          // secret) is not our payout and must not block it forever.
+          if (rec.source_account !== source.publicKey() || !rec.hash) continue;
+          // A failed tx moved no money: keep searching, submit fresh.
+          if (rec.successful === false) continue;
           const ops = await horizon.operations().forTransaction(rec.hash).call();
           const payments = (
             (ops as unknown as { records?: unknown[] }).records ?? []
@@ -296,7 +307,10 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     const account = await horizon.loadAccount(source.publicKey());
     let fee = "100000";
     try {
-      fee = String(await horizon.fetchBaseFee());
+      // Cap the fee (stroops; 100000 = 0.01 Pi): a congestion spike must
+      // not eat the escrow float. Above the cap the tx fails cleanly
+      // with tx_insufficient_fee and the retry pays later, cheaper.
+      fee = String(Math.min(await horizon.fetchBaseFee(), 200000));
     } catch {
       /* keep the default base fee */
     }
@@ -338,6 +352,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       source_account?: string;
       memo?: string;
       memo_type?: string;
+      successful?: boolean;
     };
     try {
       txRecord = await horizon.transactions().transaction(txid).call();
@@ -378,6 +393,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     }
     const tx: PayoutTxRecord = {
       found: true,
+      successful: txRecord.successful,
       source:
         op && op.from !== source ? `op_from:${op.from ?? "none"}` : txRecord.source_account,
       destination: op?.to,

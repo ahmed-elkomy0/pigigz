@@ -304,6 +304,9 @@ const PUBLIC_ACTIONS = new Set([
   "getStats",
 ]);
 const SENSITIVE_ACTIONS = new Set([
+  "deliverOrder",
+  "cancelOrder",
+  "disputeOrder",
   "preparePayment",
   "approvePayment",
   "completePayment",
@@ -380,10 +383,19 @@ async function checkDbRateLimit(
     await getDb();
     if (!rawClient) return null;
     // Per-IP plus per-claimed-identity: targeted impersonation of one
-    // account is bounded even from rotating IPs.
-    const keys = [`${cls}:${ip}`];
-    if (claimedUid) keys.push(`${cls}:uid:${claimedUid.slice(0, 128)}`);
-    for (const key of keys) {
+    // account is bounded even from rotating IPs. The IP bucket is
+    // looser (Egyptian carrier NAT puts many real users behind one IP;
+    // a strict per-IP cap would block legitimate payments), the
+    // per-identity bucket stays strict.
+    const buckets: Array<{ key: string; max: number }> = [
+      { key: `${cls}:${ip}`, max: limit.max * 5 },
+    ];
+    if (claimedUid)
+      buckets.push({
+        key: `${cls}:uid:${claimedUid.slice(0, 128)}`,
+        max: limit.max,
+      });
+    for (const { key, max } of buckets) {
     const res = await rawClient.execute({
       sql: `INSERT INTO rate_limits (key, window_start, count) VALUES (?, ?, 1)
             ON CONFLICT(key, window_start) DO UPDATE SET count = count + 1
@@ -397,7 +409,7 @@ async function checkDbRateLimit(
         args: [windowStart - limit.windowMs],
       });
     }
-      if (count > limit.max)
+      if (count > max)
         return Math.max(
           1,
           Math.ceil((windowStart + limit.windowMs - Date.now()) / 1000),
@@ -410,9 +422,18 @@ async function checkDbRateLimit(
 }
 
 function clientIp(req: NodeRequest): string {
+  // x-real-ip is set by the platform and cannot be spoofed by the
+  // client. x-forwarded-for's FIRST entry is client-supplied (spoofable
+  // to dodge rate limits); the platform appends the real IP last.
+  const real = req.headers["x-real-ip"];
+  const realIp = (Array.isArray(real) ? real[0] : real)?.trim();
+  if (realIp) return realIp;
   const fwd = req.headers["x-forwarded-for"];
-  const first = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(",")[0]?.trim();
-  return first || "unknown";
+  const parts = (Array.isArray(fwd) ? fwd.join(",") : fwd)
+    ?.split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+  return parts?.[parts.length - 1] || "unknown";
 }
 
 async function dispatch(

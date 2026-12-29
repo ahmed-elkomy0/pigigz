@@ -191,6 +191,8 @@ export const orders = sqliteTable("orders", {
   refundError: text("refund_error"),
   refundRequestedAt: integer("refund_requested_at", { mode: "timestamp_ms" }),
   refundCompletedAt: integer("refund_completed_at", { mode: "timestamp_ms" }),
+  /** Claim timestamp for the in-flight refund attempt (stale-claim reclaim). */
+  refundSubmittedAt: integer("refund_submitted_at", { mode: "timestamp_ms" }),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -273,6 +275,8 @@ export const offers = sqliteTable("offers", {
   status: text("status", { enum: ["pending", "accepted", "rejected"] })
     .notNull()
     .default("pending"),
+  /** Payment intent that atomically claimed this offer (fulfillment mutex). */
+  acceptedIntentId: integer("accepted_intent_id"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -413,6 +417,21 @@ export const walletAddressChanges = sqliteTable("wallet_address_changes", {
   oldAddress: text("old_address"),
   newAddress: text("new_address"),
   source: text("source").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+/** Append-only audit of money events (payout/refund/dispute/orphan). */
+export const moneyEvents = sqliteTable("money_events", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  orderId: integer("order_id"),
+  kind: text("kind").notNull(),
+  actorPiUid: text("actor_pi_uid"),
+  amountPi: real("amount_pi"),
+  piPaymentId: text("pi_payment_id"),
+  txid: text("txid"),
+  detail: text("detail"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),

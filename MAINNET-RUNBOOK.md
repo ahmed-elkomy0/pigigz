@@ -105,3 +105,31 @@ Daily check while money is live: orders with
   landed tx instead of paying again.
 - Commission 10%, first 3 completed orders per freelancer 0%
   (atomic counter `users.promo_free_used`).
+
+## Payment-problems pass (2026-12-29)
+
+Fixed in code (money still OFF on Mainnet): refund submit claim +
+stale-claim reclaim (a refund stuck `submitted` with no id/txid is
+retryable after 10 min; two admin clicks cannot both submit);
+refund blocked once a seller payout exists and vice versa; atomic
+offer claim (`offers.accepted_intent_id`) so two paid intents for one
+job cannot both become orders — the loser is a tracked refund;
+incomplete payments with an on-chain tx are never cancelled, and paid
+money matching no intent becomes a tracked refund-pending order;
+`failPayment` asks Pi before burying an intent; abandoned intents
+expire after 30 min (no Pi payment id) instead of blocking an offer
+forever; gig price/status rechecked at payment approval; exact amount
+binding (1e-7 Pi, was 4dp rounding); promo claimed before completion
+so a concurrent payout retry cannot pay the pre-promo net; chain
+guard ignores failed txs and foreign memo txs, fee capped at
+0.02 Pi, app-wallet-as-destination blocked; `money_events` audit
+table; admin notified on disputes/refunds and sees them first in
+Orders; rate-limit IP cannot be spoofed via x-forwarded-for.
+
+Still needs Ahmed/Pi before money: outgoing wallet application
+(earlier wallet, never Generate), Mainnet keys + `PIGIGZ_MAINNET_MONEY=1`
+in that order, app-wallet float, one small real end-to-end order and
+one dispute→refund cycle, listing media approval. Manual wallet
+addresses remain unproven until Pi returns the address at login
+(Pi-proven overwrites manual; an address Pi proved belongs to another
+account is rejected).

@@ -75,6 +75,39 @@ function roundPi(n: number): number {
   return Math.round(n * 10000) / 10000;
 }
 
+/**
+ * Exact money binding (2026-12-29): a Pi payment amount must equal the
+ * intent amount to within one stroop (1e-7 Pi, float noise only). The
+ * old roundPi-to-4dp comparison let a payment up to ~0.00005 Pi short
+ * (or over) pass as "exact".
+ */
+export function amountsEqual(a: number, b: number): boolean {
+  return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-7;
+}
+
+/**
+ * Commission split, single source of truth: 10% commission rounded to
+ * 4dp, seller net = amount - commission, so commission + net always
+ * equals the escrowed amount exactly (no Pi created or lost to rounding).
+ */
+export function commissionSplit(amountPi: number): {
+  commissionPi: number;
+  sellerNetPi: number;
+} {
+  const amount = roundPi(amountPi);
+  const commissionPi = roundPi(amount * COMMISSION_RATE);
+  return { commissionPi, sellerNetPi: roundPi(amount - commissionPi) };
+}
+
+/** Prices carry at most 4 decimal places so escrow math is exact. */
+const pricePiShape = z
+  .number()
+  .min(0.1, "السعر الأدنى 0.1 π")
+  .max(100000)
+  .refine((n) => Math.abs(n * 10000 - Math.round(n * 10000)) < 1e-6, {
+    message: "السعر بحد أقصى 4 أرقام عشرية",
+  });
+
 const categoryEnum = z.enum(schema.CATEGORIES);
 const gigStatusEnum = z.enum(["active", "paused"]);
 /**
@@ -585,6 +618,70 @@ async function notify(ctx: Ctx, input: NotifyInput): Promise<void> {
   }
 }
 
+/**
+ * Append-only money audit (2026-12-29): every payout/refund/dispute/orphan
+ * outcome leaves a durable row (amount + ids, never secrets). Best-effort:
+ * an audit failure must never break or duplicate a money movement.
+ */
+async function auditMoney(
+  ctx: Ctx,
+  input: {
+    orderId?: number | null;
+    kind: string;
+    actorPiUid?: string | null;
+    amountPi?: number | null;
+    piPaymentId?: string | null;
+    txid?: string | null;
+    detail?: string | null;
+  },
+): Promise<void> {
+  try {
+    const db = ctx.db<typeof schema>();
+    await db.insert(schema.moneyEvents).values({
+      orderId: input.orderId ?? null,
+      kind: input.kind,
+      actorPiUid: input.actorPiUid ?? null,
+      amountPi: input.amountPi ?? null,
+      piPaymentId: input.piPaymentId ?? null,
+      txid: input.txid ?? null,
+      detail: input.detail ? input.detail.slice(0, 300) : null,
+    });
+  } catch {
+    /* audit is best-effort only */
+  }
+  console.log(
+    `[pigigz-money] ${input.kind} order=${input.orderId ?? "-"} amount=${input.amountPi ?? "-"} payment=${input.piPaymentId ?? "-"} tx=${input.txid ?? "-"}`,
+  );
+}
+
+/** Notifies the admin account (disputes/refunds must not sit unseen). */
+async function notifyAdmin(
+  ctx: Ctx,
+  input: { title: string; titleEn: string; body: string; bodyEn: string; refId?: number | null },
+): Promise<void> {
+  try {
+    const db = ctx.db<typeof schema>();
+    const rows = await db
+      .select({ piUid: schema.users.piUid })
+      .from(schema.users)
+      .where(eq(schema.users.username, ADMIN_USERNAME))
+      .limit(1);
+    if (rows[0])
+      await notify(ctx, {
+        userPiUid: rows[0].piUid,
+        kind: "dispute",
+        title: input.title,
+        titleEn: input.titleEn,
+        body: input.body,
+        bodyEn: input.bodyEn,
+        refType: "order",
+        refId: input.refId ?? null,
+      });
+  } catch {
+    /* best-effort */
+  }
+}
+
 function sanitizePaymentError(e: unknown): string {
   const msg = e instanceof Error ? e.message : "unknown error";
   // Error text is stored/shown, so keep it short; it never contains secrets
@@ -671,8 +768,6 @@ async function fulfillIntent(
 ): Promise<{ orderId: number }> {
   const db = ctx.db<typeof schema>();
   if (intent.orderId != null) return { orderId: intent.orderId };
-  if (intent.status === "completed")
-    throw new Error("الدفعة دي اتحوّلت لطلب قبل كده");
   if (!intent.piPaymentId)
     throw new Error("الدفعة لسه مفيهاش معرّف دفع من Pi");
   // Replay guard: one Pi payment can only ever produce one order
@@ -682,7 +777,16 @@ async function fulfillIntent(
     .from(schema.orders)
     .where(eq(schema.orders.piPaymentId, intent.piPaymentId))
     .limit(1);
-  if (existingOrder[0]) return { orderId: existingOrder[0].id };
+  if (existingOrder[0]) {
+    // Re-link the intent (fulfillment landed, the link write was lost).
+    await db
+      .update(schema.paymentIntents)
+      .set({ status: "completed", orderId: existingOrder[0].id })
+      .where(eq(schema.paymentIntents.id, intent.id));
+    return { orderId: existingOrder[0].id };
+  }
+  if (intent.status === "completed")
+    throw new Error("الدفعة دي اتحوّلت لطلب قبل كده");
 
   const orderValues = {
     buyerName: intent.buyerName,
@@ -699,6 +803,31 @@ async function fulfillIntent(
     paymentCompletedAt: new Date(),
   };
 
+  // Insert with replay safety: a concurrent fulfillment of the SAME
+  // payment hits the unique pi_payment_id index — return that order
+  // instead of erroring a buyer who already paid.
+  const insertOrder = async (
+    values: Record<string, unknown>,
+  ): Promise<number> => {
+    try {
+      const inserted = await db
+        .insert(schema.orders)
+        .values(values as never)
+        .returning({ id: schema.orders.id });
+      const row = inserted[0];
+      if (!row) throw new Error("fulfillIntent: order insert returned no rows");
+      return row.id;
+    } catch (e) {
+      const again = await db
+        .select({ id: schema.orders.id })
+        .from(schema.orders)
+        .where(eq(schema.orders.piPaymentId, intent.piPaymentId ?? ""))
+        .limit(1);
+      if (again[0]) return again[0].id;
+      throw e;
+    }
+  };
+
   let orderId: number;
   if (intent.kind === "gig") {
     if (intent.gigId == null) throw new Error("بيانات الدفعة ناقصة");
@@ -709,13 +838,12 @@ async function fulfillIntent(
       .limit(1);
     const gig = gigRows[0];
     if (!gig) throw new Error("الخدمة دي مش موجودة");
-    const inserted = await db
-      .insert(schema.orders)
-      .values({ ...orderValues, gigId: gig.id, title: gig.title, source: "gig" })
-      .returning({ id: schema.orders.id });
-    const row = inserted[0];
-    if (!row) throw new Error("fulfillIntent: order insert returned no rows");
-    orderId = row.id;
+    orderId = await insertOrder({
+      ...orderValues,
+      gigId: gig.id,
+      title: gig.title,
+      source: "gig",
+    });
     await notify(ctx, {
       userPiUid: intent.sellerPiUid,
       kind: "new_order",
@@ -742,7 +870,26 @@ async function fulfillIntent(
       .limit(1);
     const req = reqRows[0];
     if (!req) throw new Error("طلب الشغل مش موجود");
-    if (offer.status !== "pending" || req.status !== "open") {
+    // Atomic offer claim (2026-12-29): exactly one paid intent wins the
+    // offer. The old check-then-batch let two concurrent paid intents
+    // both insert orders for one job (buyer charged twice, no refund).
+    // acceptedIntentId makes a crash-after-claim resume for THIS intent.
+    let wonClaim =
+      offer.status === "accepted" && offer.acceptedIntentId === intent.id;
+    if (!wonClaim && offer.status === "pending" && req.status === "open") {
+      const claimed = await db
+        .update(schema.offers)
+        .set({ status: "accepted", acceptedIntentId: intent.id })
+        .where(
+          and(
+            eq(schema.offers.id, offer.id),
+            eq(schema.offers.status, "pending"),
+          ),
+        )
+        .returning({ id: schema.offers.id });
+      wonClaim = Boolean(claimed[0]);
+    }
+    if (!wonClaim) {
       // The buyer already PAID (Pi verified) but this offer/request was
       // settled by another intent meanwhile. Never throw the money away:
       // record a cancelled order carrying a tracked refund-pending state
@@ -752,63 +899,66 @@ async function fulfillIntent(
         .from(schema.users)
         .where(eq(schema.users.piUid, intent.buyerPiUid))
         .limit(1);
-      const inserted = await db
-        .insert(schema.orders)
-        .values({
-          ...orderValues,
-          gigId: null,
-          title: req.title,
-          source: "job_request",
-          jobRequestId: req.id,
-          status: "cancelled",
-          payoutStatus: "failed",
-          payoutError: "refund_pending_admin",
-          refundStatus: "pending",
-          refundAmountPi: intent.amountPi,
-          refundDestination: buyerRows[0]?.walletAddress ?? null,
-          refundRequestedAt: new Date(),
-        })
-        .returning({ id: schema.orders.id });
-      const row = inserted[0];
-      if (!row) throw new Error("fulfillIntent: refund order insert returned no rows");
+      const refundOrderId = await insertOrder({
+        ...orderValues,
+        gigId: null,
+        title: req.title,
+        source: "job_request",
+        jobRequestId: req.id,
+        status: "cancelled",
+        payoutStatus: "failed",
+        payoutError: "refund_pending_admin",
+        refundStatus: "pending",
+        refundAmountPi: intent.amountPi,
+        refundDestination: buyerRows[0]?.walletAddress ?? null,
+        refundRequestedAt: new Date(),
+      });
       await db
         .update(schema.paymentIntents)
-        .set({ status: "completed", orderId: row.id })
+        .set({ status: "completed", orderId: refundOrderId })
         .where(eq(schema.paymentIntents.id, intent.id));
+      await auditMoney(ctx, {
+        orderId: refundOrderId,
+        kind: "refund_pending_duplicate_offer_payment",
+        actorPiUid: intent.buyerPiUid,
+        amountPi: intent.amountPi,
+        piPaymentId: intent.piPaymentId,
+        txid: intent.piTxid,
+      });
+      await notifyAdmin(ctx, {
+        title: "استرداد مستحق: دفعة مكررة على عرض",
+        titleEn: "Refund owed: duplicate offer payment",
+        body: `الطلب #${refundOrderId} محتاج استرداد ${intent.amountPi} π للعميل`,
+        bodyEn: `Order #${refundOrderId} needs a ${intent.amountPi} π buyer refund`,
+        refId: refundOrderId,
+      });
       ctx.invalidateQueries();
-      return { orderId: row.id };
+      return { orderId: refundOrderId };
     }
+    orderId = await insertOrder({
+      ...orderValues,
+      gigId: null,
+      title: req.title,
+      source: "job_request",
+      jobRequestId: req.id,
+    });
     const allOffers = await db
       .select()
       .from(schema.offers)
       .where(eq(schema.offers.jobRequestId, req.id));
     const statements: BatchItem<"sqlite">[] = [
-      db
-        .insert(schema.orders)
-        .values({
-          ...orderValues,
-          gigId: null,
-          title: req.title,
-          source: "job_request",
-          jobRequestId: req.id,
-        })
-        .returning({ id: schema.orders.id }),
-      db
-        .update(schema.offers)
-        .set({ status: "accepted" })
-        .where(
-          and(
-            eq(schema.offers.id, offer.id),
-            eq(schema.offers.status, "pending"),
-          ),
-        ),
       ...allOffers
         .filter((o) => o.id !== offer.id && o.status === "pending")
         .map((o) =>
           db
             .update(schema.offers)
             .set({ status: "rejected" })
-            .where(eq(schema.offers.id, o.id)),
+            .where(
+              and(
+                eq(schema.offers.id, o.id),
+                eq(schema.offers.status, "pending"),
+              ),
+            ),
         ),
       db
         .update(schema.jobRequests)
@@ -821,11 +971,7 @@ async function fulfillIntent(
         ),
     ];
     const [first, ...rest] = statements;
-    if (!first) throw new Error("fulfillIntent: no statements");
-    const results = await db.batch([first, ...rest]);
-    const inserted = (results[0] as { id: number }[])[0];
-    if (!inserted) throw new Error("fulfillIntent: order insert returned no rows");
-    orderId = inserted.id;
+    if (first) await db.batch([first, ...rest]);
     await notify(ctx, {
       userPiUid: intent.sellerPiUid,
       kind: "new_order",
@@ -842,6 +988,14 @@ async function fulfillIntent(
     .update(schema.paymentIntents)
     .set({ status: "completed", orderId })
     .where(eq(schema.paymentIntents.id, intent.id));
+  await auditMoney(ctx, {
+    orderId,
+    kind: "escrow_paid",
+    actorPiUid: intent.buyerPiUid,
+    amountPi: intent.amountPi,
+    piPaymentId: intent.piPaymentId,
+    txid: intent.piTxid,
+  });
   ctx.invalidateQueries();
   return { orderId };
 }
@@ -949,6 +1103,25 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
     const order = rows[0];
     if (!order || order.status !== "completed") return;
     if (order.payoutStatus === "completed") return;
+    // Money can leave escrow exactly once: a refund owed/in-flight/done
+    // on this order blocks any seller payout (and vice versa below).
+    if (order.refundStatus) {
+      await db
+        .update(schema.orders)
+        .set({
+          payoutStatus: "failed",
+          payoutError: "refund_pending_admin",
+        })
+        .where(eq(schema.orders.id, orderId));
+      return;
+    }
+    if (!(order.sellerNetPi > 0) || order.sellerNetPi > order.amountPi + 1e-7) {
+      await db
+        .update(schema.orders)
+        .set({ payoutStatus: "failed", payoutError: "invalid_seller_net" })
+        .where(eq(schema.orders.id, orderId));
+      return;
+    }
     if (order.payoutStatus === "simulated" && simulationAllowed()) return;
     // Payout ONLY for a Pi-verified paid order (or an explicitly allowed
     // simulation). Simulated/unpaid/legacy orders can never reach payout.
@@ -1021,8 +1194,15 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
       .from(schema.users)
       .where(eq(schema.users.piUid, order.sellerPiUid))
       .limit(1);
+    // Snapshot wins once a payout payment/tx exists (in-flight money
+    // must never be redirected). Before anything is created, the
+    // seller's CURRENT wallet wins — otherwise a wrong manual address
+    // (pi_wallet_not_visible loop) could never be corrected by editing
+    // the wallet and retrying.
     const destination =
-      order.payoutDestination ?? sellerRows[0]?.walletAddress ?? null;
+      !order.payoutId && !order.payoutTxid
+        ? (sellerRows[0]?.walletAddress ?? order.payoutDestination ?? null)
+        : (order.payoutDestination ?? sellerRows[0]?.walletAddress ?? null);
     if (!destination || !isValidPiWalletAddress(destination)) {
       await db
         .update(schema.orders)
@@ -1058,6 +1238,9 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
             or(
               isNull(schema.orders.payoutStatus),
               eq(schema.orders.payoutStatus, "failed"),
+              // Legacy simulated marker on a verified-paid order (prod,
+              // simulation off) must not strand a real payout forever.
+              eq(schema.orders.payoutStatus, "simulated"),
               and(
                 eq(schema.orders.payoutStatus, "pending"),
                 or(
@@ -1166,7 +1349,7 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
     }
 
     const markPayoutCompleted = async () => {
-      await db
+      const marked = await db
         .update(schema.orders)
         .set({
           payoutStatus: "completed",
@@ -1181,7 +1364,17 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
               ne(schema.orders.payoutStatus, "completed"),
             ),
           ),
-        );
+        )
+        .returning({ id: schema.orders.id });
+      if (marked[0])
+        await auditMoney(ctx, {
+          orderId,
+          kind: "payout_completed",
+          actorPiUid: order.sellerPiUid,
+          amountPi: order.sellerNetPi,
+          piPaymentId: payoutId,
+          txid: payoutTxid,
+        });
     };
 
     // Step 3: complete the payment on the Pi Platform.
@@ -1288,6 +1481,24 @@ async function claimPromoSlot(
     .returning({ id: schema.users.id });
   return Boolean(claimed[0]);
 }
+/** Releases a promo slot claimed for an approval that lost its race. */
+async function releasePromoSlot(
+  ctx: Ctx,
+  sellerPiUid: string | null,
+): Promise<void> {
+  if (!sellerPiUid) return;
+  const db = ctx.db<typeof schema>();
+  await db
+    .update(schema.users)
+    .set({ promoFreeUsed: sql`${schema.users.promoFreeUsed} - 1` })
+    .where(
+      and(
+        eq(schema.users.piUid, sellerPiUid),
+        sql`${schema.users.promoFreeUsed} > 0`,
+      ),
+    );
+}
+
 
 /**
  * Executes a tracked refund (admin-triggered, payouts must be enabled):
@@ -1312,7 +1523,17 @@ async function attemptRefund(ctx: Ctx, orderId: number): Promise<void> {
     if (!isVerifiedPaidOrder(order))
       throw new Error("refund_not_verified_paid");
     if (!order.buyerPiUid) throw new Error("buyer_no_pi_account");
+    // Money leaves escrow exactly once: if the seller was already paid
+    // (or a payout tx is on-chain), a refund would double-pay the order.
+    if (
+      order.payoutStatus === "completed" ||
+      order.payoutStatus === "simulated" ||
+      order.payoutTxid
+    )
+      throw new Error("refund_after_payout_blocked");
     const amount = order.refundAmountPi ?? order.amountPi;
+    if (!(amount > 0) || amount > order.amountPi + 1e-7)
+      throw new Error("invalid_refund_amount");
     const cfg = await piConfig(ctx);
     if (!cfg.payoutsEnabled) throw new Error("payout_pending_seed");
     const buyerRows = await db
@@ -1320,21 +1541,33 @@ async function attemptRefund(ctx: Ctx, orderId: number): Promise<void> {
       .from(schema.users)
       .where(eq(schema.users.piUid, order.buyerPiUid))
       .limit(1);
+    // Snapshot wins once a refund payment/tx exists; before that the
+    // buyer's current wallet (or an admin-recorded destination) is used.
     const destination =
       order.refundDestination ?? buyerRows[0]?.walletAddress ?? null;
     if (!destination || !isValidPiWalletAddress(destination))
       throw new Error("buyer_wallet_unknown");
-    if (!order.refundDestination) {
+    if (order.refundDestination !== destination) {
       await db
         .update(schema.orders)
         .set({ refundDestination: destination })
         .where(eq(schema.orders.id, orderId));
     }
+    const staleBefore = new Date(Date.now() - 10 * 60 * 1000);
     let refundId = order.refundId;
+    let createdHere = false;
     if (!refundId) {
+      // Atomic create claim, with stale reclaim (2026-12-29): a refund
+      // stuck in "submitted" with no refund id (creator crashed) used
+      // to be stuck forever; now it is reclaimable after 10 minutes.
       const claimed = await db
         .update(schema.orders)
-        .set({ refundStatus: "submitted", refundError: null })
+        .set({
+          refundStatus: "submitted",
+          refundError: null,
+          refundDestination: destination,
+          refundSubmittedAt: new Date(),
+        })
         .where(
           and(
             eq(schema.orders.id, orderId),
@@ -1342,11 +1575,18 @@ async function attemptRefund(ctx: Ctx, orderId: number): Promise<void> {
             or(
               eq(schema.orders.refundStatus, "pending"),
               eq(schema.orders.refundStatus, "failed"),
+              and(
+                eq(schema.orders.refundStatus, "submitted"),
+                or(
+                  isNull(schema.orders.refundSubmittedAt),
+                  lt(schema.orders.refundSubmittedAt, staleBefore),
+                ),
+              ),
             ),
           ),
         )
         .returning({ id: schema.orders.id });
-      if (!claimed[0]) return;
+      if (!claimed[0]) return; // another admin click is executing it
       const created = await piApi(ctx, "/payments", {
         method: "POST",
         body: {
@@ -1361,9 +1601,15 @@ async function attemptRefund(ctx: Ctx, orderId: number): Promise<void> {
       refundId =
         typeof created.identifier === "string" ? created.identifier : null;
       if (!refundId) throw new Error(payoutErrorCode("pi_no_payout_id"));
+      createdHere = true;
       await db
         .update(schema.orders)
-        .set({ refundId, refundStatus: "submitted", refundError: null })
+        .set({
+          refundId,
+          refundStatus: "submitted",
+          refundError: null,
+          refundSubmittedAt: new Date(),
+        })
         .where(eq(schema.orders.id, orderId));
       const createdPayment = await getPiPayment(ctx, refundId).catch(
         () => null,
@@ -1382,6 +1628,35 @@ async function attemptRefund(ctx: Ctx, orderId: number): Promise<void> {
     }
     let refundTxid = order.refundTxid;
     if (!refundTxid) {
+      if (!createdHere) {
+        // Atomic submit claim (2026-12-29): two concurrent retries of a
+        // refund whose id exists but tx does not must not both submit
+        // on-chain. Fresh "submitted" = another runner owns it; stale
+        // (>10min, beyond function + tx timeouts) is reclaimable, and
+        // the chain memo guard adopts a landed tx instead of re-paying.
+        const claimed = await db
+          .update(schema.orders)
+          .set({ refundStatus: "submitted", refundSubmittedAt: new Date() })
+          .where(
+            and(
+              eq(schema.orders.id, orderId),
+              isNull(schema.orders.refundTxid),
+              or(
+                eq(schema.orders.refundStatus, "pending"),
+                eq(schema.orders.refundStatus, "failed"),
+                and(
+                  eq(schema.orders.refundStatus, "submitted"),
+                  or(
+                    isNull(schema.orders.refundSubmittedAt),
+                    lt(schema.orders.refundSubmittedAt, staleBefore),
+                  ),
+                ),
+              ),
+            ),
+          )
+          .returning({ id: schema.orders.id });
+        if (!claimed[0]) return;
+      }
       const submitted = await ctx.executePrivileged(privileged.piSubmitPayout, {
         destination,
         amountPi: amount,
@@ -1390,7 +1665,12 @@ async function attemptRefund(ctx: Ctx, orderId: number): Promise<void> {
       refundTxid = submitted.txid;
       await db
         .update(schema.orders)
-        .set({ refundTxid, refundStatus: "submitted", refundError: null })
+        .set({
+          refundTxid,
+          refundStatus: "submitted",
+          refundError: null,
+          refundSubmittedAt: new Date(),
+        })
         .where(eq(schema.orders.id, orderId));
     }
     const current = await getPiPayment(ctx, refundId).catch(() => null);
@@ -1403,7 +1683,7 @@ async function attemptRefund(ctx: Ctx, orderId: number): Promise<void> {
       if (piCompleteMarkedDone(done) === false)
         throw new Error(payoutErrorCode("pi_complete_not_marked"));
     }
-    await db
+    const marked = await db
       .update(schema.orders)
       .set({
         refundStatus: "completed",
@@ -1415,17 +1695,28 @@ async function attemptRefund(ctx: Ctx, orderId: number): Promise<void> {
           eq(schema.orders.id, orderId),
           ne(schema.orders.refundStatus, "completed"),
         ),
-      );
-    await notify(ctx, {
-      userPiUid: order.buyerPiUid,
-      kind: "refund",
-      title: "تم رد مبلغ طلبك",
-      titleEn: "Your order was refunded",
-      body: `${amount} π رجعت لمحفظتك عن الطلب #${orderId}`,
-      bodyEn: `${amount} π was refunded to your wallet for order #${orderId}`,
-      refType: "order",
-      refId: orderId,
-    });
+      )
+      .returning({ id: schema.orders.id });
+    if (marked[0]) {
+      await auditMoney(ctx, {
+        orderId,
+        kind: "refund_completed",
+        actorPiUid: order.buyerPiUid,
+        amountPi: amount,
+        piPaymentId: refundId,
+        txid: refundTxid,
+      });
+      await notify(ctx, {
+        userPiUid: order.buyerPiUid,
+        kind: "refund",
+        title: "تم رد مبلغ طلبك",
+        titleEn: "Your order was refunded",
+        body: `${amount} π رجعت لمحفظتك عن الطلب #${orderId}`,
+        bodyEn: `${amount} π was refunded to your wallet for order #${orderId}`,
+        refType: "order",
+        refId: orderId,
+      });
+    }
   } catch (e) {
     try {
       await db
@@ -1440,6 +1731,11 @@ async function attemptRefund(ctx: Ctx, orderId: number): Promise<void> {
             ),
           ),
         );
+      await auditMoney(ctx, {
+        orderId,
+        kind: "refund_failed",
+        detail: encodePayoutError(e),
+      });
     } catch {
       /* refund stays tracked on the order and can be retried */
     }
@@ -1658,7 +1954,7 @@ export const Actions = {
       title: z.string().trim().min(3, "العنوان قصير جدًا").max(90),
       description: z.string().trim().min(10, "اكتب وصفًا أوضح لخدمتك").max(1200),
       category: categoryEnum,
-      pricePi: z.number().min(0.1, "السعر الأدنى 0.1 π").max(100000),
+      pricePi: pricePiShape,
       deliveryDays: z.number().int().min(1).max(90),
       coverImage: z.string().trim().max(1000000).default(""),
       customCategory: z.string().trim().max(40).default(""),
@@ -1735,7 +2031,7 @@ export const Actions = {
       title: z.string().trim().min(3, "العنوان قصير جدًا").max(90),
       description: z.string().trim().min(10, "اكتب وصفًا أوضح لخدمتك").max(1200),
       category: categoryEnum,
-      pricePi: z.number().min(0.1, "السعر الأدنى 0.1 π").max(100000),
+      pricePi: pricePiShape,
       deliveryDays: z.number().int().min(1).max(90),
       coverImage: z.string().trim().max(1000000).default(""),
       removeCoverImage: z.boolean().default(false),
@@ -1841,8 +2137,7 @@ export const Actions = {
       if (gig.sellerPiUid === user.piUid)
         throw new Error("مينفعش تطلب خدمتك إنت");
       const amountPi = roundPi(gig.pricePi);
-      const commissionPi = roundPi(amountPi * COMMISSION_RATE);
-      const sellerNetPi = roundPi(amountPi - commissionPi);
+      const { commissionPi, sellerNetPi } = commissionSplit(amountPi);
       const paymentRef = `testnet-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
       const result = await db
         .insert(schema.orders)
@@ -1895,14 +2190,29 @@ export const Actions = {
         db.select().from(schema.reviews),
         db.select().from(schema.messages),
       ]);
-      const orderRows = allOrderRows
-        .filter(
-          (o) =>
-            isAdminUser(user) ||
-            o.buyerPiUid === user.piUid ||
-            o.sellerPiUid === user.piUid,
-        )
-        .slice(0, args.limit);
+      const visible = allOrderRows.filter(
+        (o) =>
+          isAdminUser(user) ||
+          o.buyerPiUid === user.piUid ||
+          o.sellerPiUid === user.piUid,
+      );
+      // Admin: money-needing-attention first (refund owed, disputed,
+      // payout failed) so a stuck refund can never fall off the page.
+      if (isAdminUser(user)) {
+        const rank = (o: (typeof visible)[number]) =>
+          o.refundStatus === "pending" || o.refundStatus === "failed"
+            ? 0
+            : o.status === "disputed"
+              ? 1
+              : o.status === "completed" &&
+                  (o.payoutStatus === "failed" ||
+                    o.payoutStatus === "pending" ||
+                    o.payoutStatus === "submitted")
+                ? 2
+                : 3;
+        visible.sort((a, b) => rank(a) - rank(b) || b.id - a.id);
+      }
+      const orderRows = visible.slice(0, args.limit);
       const gigById = new Map(gigRows.map((g) => [g.id, g]));
       const reviewedOrderIds = new Set(reviewRows.map((r) => r.orderId));
       return {
@@ -2047,23 +2357,28 @@ export const Actions = {
       // either. Fewer than 3 completed means 0% commission and the
       // freelancer gets the full escrowed amount; from the 4th on, the
       // stored 10% values stand.
+      // First-3 promo claimed BEFORE completing, and the final
+      // commission/net written in the SAME conditional update that
+      // completes the order (2026-12-29): previously the net was
+      // rewritten after completion, so a concurrent retryPayout could
+      // pay the 90% net before the promo landed. A lost race releases
+      // the slot again.
+      const promo = await claimPromoSlot(ctx, order.sellerPiUid);
+      const commissionPi = promo ? 0 : order.commissionPi;
+      const sellerNetPi = promo ? order.amountPi : order.sellerNetPi;
       const approved = await db
         .update(schema.orders)
-        .set({ status: "completed", completedAt: new Date() })
+        .set({
+          status: "completed",
+          completedAt: new Date(),
+          commissionPi,
+          sellerNetPi,
+        })
         .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, "delivered")))
         .returning({ id: schema.orders.id });
-      if (!approved[0]) throw new Error("الطلب ده اتعتمد أو اتقفل قبل كده");
-      // First-3 promo, claimed atomically AFTER this order is completed
-      // so concurrent approvals cannot exceed 3 free orders.
-      let commissionPi = order.commissionPi;
-      let sellerNetPi = order.sellerNetPi;
-      if (await claimPromoSlot(ctx, order.sellerPiUid)) {
-        commissionPi = 0;
-        sellerNetPi = order.amountPi;
-        await db
-          .update(schema.orders)
-          .set({ commissionPi, sellerNetPi })
-          .where(eq(schema.orders.id, args.orderId));
+      if (!approved[0]) {
+        if (promo) await releasePromoSlot(ctx, order.sellerPiUid);
+        throw new Error("الطلب ده اتعتمد أو اتقفل قبل كده");
       }
       // Release the escrow: app_to_user payout to the freelancer (net of
       // the commission — 0% for the first 3 completed orders, 10% after).
@@ -2189,6 +2504,13 @@ export const Actions = {
         .returning({ id: schema.orders.id });
       if (!cancelled[0]) throw new Error("الطلب ده مينفعش يتلغي دلوقتي");
       if (nextStatus === "disputed") {
+        await notifyAdmin(ctx, {
+          title: "طلب إلغاء واسترداد محتاج حسم",
+          titleEn: "Cancellation/refund request needs resolution",
+          body: `الطلب #${order.id} (${order.amountPi} π) بقى في نزاع`,
+          bodyEn: `Order #${order.id} (${order.amountPi} π) is now disputed`,
+          refId: order.id,
+        });
         await notify(ctx, {
           userPiUid: order.sellerPiUid,
           kind: "dispute",
@@ -2221,6 +2543,21 @@ export const Actions = {
         .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, order.status)))
         .returning({ id: schema.orders.id });
       if (!disputed[0]) throw new Error("حالة الطلب اتغيرت، حدّث الصفحة وحاول تاني");
+      await auditMoney(ctx, {
+        orderId: order.id,
+        kind: "dispute_opened",
+        actorPiUid: user.piUid,
+        amountPi: order.amountPi,
+        piPaymentId: order.piPaymentId,
+        txid: order.piTxid,
+      });
+      await notifyAdmin(ctx, {
+        title: "نزاع جديد محتاج حسم",
+        titleEn: "New dispute needs resolution",
+        body: `الطلب #${order.id} (${order.amountPi} π) في نزاع والمبلغ محجوز`,
+        bodyEn: `Order #${order.id} (${order.amountPi} π) is disputed, escrow held`,
+        refId: order.id,
+      });
       await notify(ctx, {
         userPiUid: order.buyerPiUid === user.piUid ? order.sellerPiUid : order.buyerPiUid,
         kind: "dispute",
@@ -2261,35 +2598,62 @@ export const Actions = {
       if (order.status !== "disputed") throw new Error("الطلب ده مش في نزاع");
       if (args.outcome === "release_to_seller") {
         if (!isVerifiedPaidOrder(order)) throw new Error("الطلب ده مش مدفوع ومتأكد منه عند Pi");
+        const promo = await claimPromoSlot(ctx, order.sellerPiUid);
         const done = await db.update(schema.orders)
-          .set({ status: "completed", completedAt: new Date() })
+          .set({
+            status: "completed",
+            completedAt: new Date(),
+            ...(promo
+              ? { commissionPi: 0, sellerNetPi: order.amountPi }
+              : {}),
+          })
           .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, "disputed")))
           .returning({ id: schema.orders.id });
-        if (!done[0]) throw new Error("حالة الطلب اتغيرت");
-        if (await claimPromoSlot(ctx, order.sellerPiUid)) {
-          await db.update(schema.orders)
-            .set({ commissionPi: 0, sellerNetPi: order.amountPi })
-            .where(eq(schema.orders.id, args.orderId));
+        if (!done[0]) {
+          if (promo) await releasePromoSlot(ctx, order.sellerPiUid);
+          throw new Error("حالة الطلب اتغيرت");
         }
+        await auditMoney(ctx, {
+          orderId: order.id,
+          kind: "dispute_released_to_seller",
+          actorPiUid: user.piUid,
+          amountPi: promo ? order.amountPi : order.sellerNetPi,
+          piPaymentId: order.piPaymentId,
+          txid: order.piTxid,
+        });
         await attemptPayout(ctx, args.orderId);
       } else {
         const buyerRows = await db.select().from(schema.users)
           .where(eq(schema.users.piUid, order.buyerPiUid ?? "")).limit(1);
+        // Only a Pi-verified paid order can owe a refund; an unpaid /
+        // simulated disputed order is simply cancelled (no phantom
+        // refund-pending that can never execute).
+        const paid = isVerifiedPaidOrder(order);
         const done = await db.update(schema.orders)
           .set({
             status: "cancelled",
             payoutStatus: "failed",
-            payoutError: "refund_pending_admin",
-            refundStatus: "pending",
-            refundAmountPi: order.amountPi,
-            refundDestination: buyerRows[0]?.walletAddress ?? null,
-            refundRequestedAt: new Date(),
+            payoutError: paid ? "refund_pending_admin" : "dispute_cancelled_unpaid",
+            refundStatus: paid ? "pending" : null,
+            refundAmountPi: paid ? order.amountPi : null,
+            refundDestination: paid
+              ? (buyerRows[0]?.walletAddress ?? null)
+              : null,
+            refundRequestedAt: paid ? new Date() : null,
             refundError: null,
           })
           .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, "disputed")))
           .returning({ id: schema.orders.id });
         if (!done[0]) throw new Error("حالة الطلب اتغيرت");
-        await notify(ctx, {
+        await auditMoney(ctx, {
+          orderId: order.id,
+          kind: paid ? "dispute_refund_pending" : "dispute_cancelled_unpaid",
+          actorPiUid: user.piUid,
+          amountPi: paid ? order.amountPi : null,
+          piPaymentId: order.piPaymentId,
+          txid: order.piTxid,
+        });
+        if (paid) await notify(ctx, {
           userPiUid: order.buyerPiUid,
           kind: "refund",
           title: "الاسترداد بتاعك قيد التنفيذ",
@@ -2331,6 +2695,16 @@ export const Actions = {
       if (order.refundStatus === "completed") return { ok: true };
       await attemptRefund(ctx, args.orderId);
       ctx.invalidateQueries();
+      // Surface the real outcome: a failed/stuck refund must not look
+      // like success to the admin who clicked execute.
+      const afterRows = await db.select().from(schema.orders)
+        .where(eq(schema.orders.id, args.orderId)).limit(1);
+      const after = afterRows[0];
+      if (after && after.refundStatus !== "completed")
+        throw new Error(
+          after.refundError ??
+            "الاسترداد لسه بيتنفذ — حدّث الصفحة بعد شوية",
+        );
       return { ok: true };
     },
   }),
@@ -2356,11 +2730,18 @@ export const Actions = {
       if (!order) throw new Error("الطلب مش موجود");
       if (!order.refundStatus || order.refundStatus === "completed")
         throw new Error("الطلب ده مفيهوش استرداد قيد التنفيذ");
-      if (order.refundTxid)
-        throw new Error("معاملة الاسترداد اتبعتت خلاص، مينفعش تغيير المحفظة");
-      await db.update(schema.orders)
+      if (order.refundTxid || order.refundId)
+        throw new Error("دفعة الاسترداد اتعملت خلاص عند Pi، مينفعش تغيير المحفظة");
+      const updated = await db.update(schema.orders)
         .set({ refundDestination: args.walletAddress, refundError: null })
-        .where(eq(schema.orders.id, args.orderId));
+        .where(and(
+          eq(schema.orders.id, args.orderId),
+          isNull(schema.orders.refundId),
+          isNull(schema.orders.refundTxid),
+        ))
+        .returning({ id: schema.orders.id });
+      if (!updated[0])
+        throw new Error("دفعة الاسترداد اتعملت خلاص عند Pi، مينفعش تغيير المحفظة");
       await db.insert(schema.walletAddressChanges).values({
         piUid: order.buyerPiUid ?? `order:${order.id}`,
         oldAddress: order.refundDestination,
@@ -3493,7 +3874,7 @@ export const Actions = {
     request: z.object({
       auth: piAuthShape,
       jobRequestId: z.number().int().positive(),
-      pricePi: z.number().min(0.1, "السعر الأدنى 0.1 π").max(100000),
+      pricePi: pricePiShape,
       deliveryDays: z.number().int().min(1).max(180),
       message: z.string().trim().min(5, "اكتب رسالة مختصرة للعميل").max(800),
     }),
@@ -3586,9 +3967,17 @@ export const Actions = {
       if (req.status !== "open") throw new Error("طلب الشغل ده اتقفل قبل كده");
       if (!offer.sellerPiUid) throw new Error("العرض ده قديم ومش مربوط بحساب Pi");
       const amountPi = roundPi(offer.pricePi);
-      const commissionPi = roundPi(amountPi * COMMISSION_RATE);
-      const sellerNetPi = roundPi(amountPi - commissionPi);
+      const { commissionPi, sellerNetPi } = commissionSplit(amountPi);
       const paymentRef = `testnet-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+      const claimedOffer = await db
+        .update(schema.offers)
+        .set({ status: "accepted" })
+        .where(and(
+          eq(schema.offers.id, offer.id),
+          eq(schema.offers.status, "pending"),
+        ))
+        .returning({ id: schema.offers.id });
+      if (!claimedOffer[0]) throw new Error("العرض ده اتحسم قبل كده");
       const allOffers = await db
         .select()
         .from(schema.offers)
@@ -3612,10 +4001,6 @@ export const Actions = {
             paymentCompletedAt: new Date(),
           })
           .returning({ id: schema.orders.id }),
-        db
-          .update(schema.offers)
-          .set({ status: "accepted" })
-          .where(eq(schema.offers.id, offer.id)),
         ...allOffers
           .filter((o) => o.id !== offer.id && o.status === "pending")
           .map((o) =>
@@ -3795,6 +4180,18 @@ export const Actions = {
         .where(eq(schema.users.id, user.id)).limit(1);
       const current = rows[0]?.walletAddress ?? null;
       if (current === args.walletAddress) return { ok: true };
+      // An address Pi itself proved belongs to a DIFFERENT account can
+      // never be claimed manually here (payout/refund redirection).
+      const provenOther = await db.select({ id: schema.users.id })
+        .from(schema.users)
+        .where(and(
+          eq(schema.users.walletAddress, args.walletAddress),
+          eq(schema.users.walletSource, "pi"),
+          ne(schema.users.piUid, user.piUid),
+        ))
+        .limit(1);
+      if (provenOther[0])
+        throw new Error("عنوان المحفظة ده مربوط بحساب Pi تاني ومينفعش يتحفظ هنا");
       if (current && !args.confirmed)
         throw new Error("wallet_change_needs_confirmation");
       const inFlight = await db.select({ id: schema.orders.id })
@@ -3979,7 +4376,23 @@ export const Actions = {
         memoTitle = req.title;
       }
       if (amountPi < 0.1) throw new Error("المبلغ أقل من الحد الأدنى للدفع 0.1 π");
+      // Stale-intent expiry (2026-12-29): an intent abandoned before any
+      // Pi payment existed (app closed, sheet dismissed without callback)
+      // used to block its offer forever. After 30 minutes with no Pi
+      // payment id, it is cancelled and a fresh intent may start. An
+      // intent WITH a Pi payment id is never expired here — money may
+      // have moved; the incomplete-payment resolver owns it.
+      const staleIntentBefore = new Date(Date.now() - 30 * 60 * 1000);
       if (offerId != null) {
+        await db
+          .update(schema.paymentIntents)
+          .set({ status: "cancelled" })
+          .where(and(
+            eq(schema.paymentIntents.offerId, offerId),
+            eq(schema.paymentIntents.status, "awaiting_payment"),
+            isNull(schema.paymentIntents.piPaymentId),
+            lt(schema.paymentIntents.createdAt, staleIntentBefore),
+          ));
         const active = await db.select({ id: schema.paymentIntents.id })
           .from(schema.paymentIntents)
           .where(and(
@@ -3993,9 +4406,38 @@ export const Actions = {
         if (active[0])
           throw new Error("في دفعة شغالة على العرض ده خلاص — كمّلها أو استنى لما تنتهي");
       }
-      const commissionPi = roundPi(amountPi * COMMISSION_RATE);
-      const sellerNetPi = roundPi(amountPi - commissionPi);
-      const inserted = await db
+      if (gigId != null) {
+        // Idempotent prepare (double-tap / retry): the same buyer, gig,
+        // brief and amount with a fresh awaiting intent returns THAT
+        // intent instead of minting a second payable one.
+        const dup = await db.select().from(schema.paymentIntents)
+          .where(and(
+            eq(schema.paymentIntents.buyerPiUid, user.piUid),
+            eq(schema.paymentIntents.gigId, gigId),
+            eq(schema.paymentIntents.status, "awaiting_payment"),
+            isNull(schema.paymentIntents.piPaymentId),
+          ))
+          .orderBy(desc(schema.paymentIntents.id))
+          .limit(5);
+        const same = dup.find(
+          (d) =>
+            d.brief === brief &&
+            amountsEqual(d.amountPi, amountPi) &&
+            d.createdAt > staleIntentBefore,
+        );
+        if (same)
+          return {
+            intentId: same.id,
+            amountPi: same.amountPi,
+            commissionPi: same.commissionPi,
+            sellerNetPi: same.sellerNetPi,
+            memo: `PiGigz: ${memoTitle}`.slice(0, 120),
+          };
+      }
+      const { commissionPi, sellerNetPi } = commissionSplit(amountPi);
+      let inserted: { id: number }[];
+      try {
+        inserted = await db
         .insert(schema.paymentIntents)
         .values({
           kind: args.kind,
@@ -4010,6 +4452,10 @@ export const Actions = {
           sellerPiUid,
         })
         .returning({ id: schema.paymentIntents.id });
+      } catch {
+        // Unique active-offer index: a concurrent prepare won.
+        throw new Error("في دفعة شغالة على العرض ده خلاص — كمّلها أو استنى لما تنتهي");
+      }
       const row = inserted[0];
       if (!row) throw new Error("preparePayment: insert returned no rows");
       return {
@@ -4062,13 +4508,29 @@ export const Actions = {
         throw new Error("اتجاه الدفعة مش من العميل للتطبيق");
       if (payment.user_uid !== user.piUid)
         throw new Error("هوية الدافع في Pi مش متطابقة مع حسابك");
-      if (roundPi(payment.amount) !== intent.amountPi)
+      if (!amountsEqual(payment.amount, intent.amountPi))
         throw new Error("مبلغ الدفعة في Pi مش متطابق مع مبلغ الطلب");
       const metaIntent = payment.metadata?.intentId;
       if (metaIntent == null || Number(metaIntent) !== intent.id)
         throw new Error("بيانات الدفعة في Pi مش متطابقة مع الطلب");
       if (payment.status.cancelled || payment.status.user_cancelled)
         throw new Error("الدفعة اتلغت من محفظة Pi");
+      // Gig terms recheck at approval (money has not moved yet): if the
+      // seller paused/deleted the gig or changed its price after the
+      // intent was prepared, refuse approval so the buyer is not charged
+      // stale terms — they re-prepare at current terms instead.
+      if (intent.kind === "gig" && intent.gigId != null) {
+        const gigRows = await db.select().from(schema.gigs)
+          .where(eq(schema.gigs.id, intent.gigId)).limit(1);
+        const gig = gigRows[0];
+        if (
+          !gig ||
+          gig.status !== "active" ||
+          gig.sellerPiUid !== intent.sellerPiUid ||
+          !amountsEqual(roundPi(gig.pricePi), intent.amountPi)
+        )
+          throw new Error("شروط الخدمة اتغيرت بعد تجهيز الدفعة — الغي وابدأ طلب جديد بالسعر الحالي");
+      }
       // Replay: this Pi payment must not belong to any other intent/order.
       const [otherIntent, otherOrder] = await Promise.all([
         db.select({ id: schema.paymentIntents.id }).from(schema.paymentIntents)
@@ -4154,7 +4616,7 @@ export const Actions = {
         throw new Error("اتجاه الدفعة مش من العميل للتطبيق");
       if (payment.user_uid !== user.piUid)
         throw new Error("هوية الدافع في Pi مش متطابقة مع حسابك");
-      if (roundPi(payment.amount) !== intent.amountPi)
+      if (!amountsEqual(payment.amount, intent.amountPi))
         throw new Error("مبلغ الدفعة في Pi مش متطابق مع مبلغ الطلب");
       const metaIntent = payment.metadata?.intentId;
       if (metaIntent == null || Number(metaIntent) !== intent.id)
@@ -4212,7 +4674,7 @@ export const Actions = {
 
   failPayment: defineAction({
     description:
-      "Marks a payment intent failed or cancelled when Pi.createPayment is cancelled or errors on the client; an already server-approved intent is left untouched so the incomplete-payment resolver can still finish it.",
+      "Marks a payment intent failed or cancelled when Pi.createPayment is cancelled or errors on the client; an intent whose Pi payment was server-approved or has a transaction is left untouched so the incomplete-payment resolver can still finish it (money may have moved).",
     request: z.object({
       auth: piAuthShape,
       intentId: z.number().int().positive(),
@@ -4220,6 +4682,7 @@ export const Actions = {
       reason: z.enum(["cancelled", "error"]),
     }),
     response: okResponse,
+    privileged: [privileged.piApi],
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const user = await requirePiUser(ctx, args.auth);
       const db = ctx.db<typeof schema>();
@@ -4232,14 +4695,33 @@ export const Actions = {
       if (!intent) throw new Error("نية الدفع مش موجودة");
       if (intent.buyerPiUid !== user.piUid)
         throw new Error("الدفعة دي مش بتاعة حسابك");
-      if (intent.status === "awaiting_payment") {
-        await db
-          .update(schema.paymentIntents)
-          .set({
-            status: args.reason === "cancelled" ? "cancelled" : "failed",
-          })
-          .where(eq(schema.paymentIntents.id, intent.id));
+      if (intent.status !== "awaiting_payment") return { ok: true };
+      // If a Pi payment exists for this intent, ask Pi before burying
+      // it (2026-12-29): a spurious client onError after approval/tx
+      // used to mark the intent failed, freeing the offer for a second
+      // payment while the first still completed at login — double charge.
+      const paymentId = args.paymentId || intent.piPaymentId;
+      if (paymentId) {
+        const payment = await getPiPayment(ctx, paymentId).catch(() => null);
+        if (!payment) return { ok: true }; // unknown state: leave for resolver
+        if (
+          payment.status.developer_approved ||
+          payment.status.developer_completed ||
+          payment.transaction?.txid
+        )
+          return { ok: true };
       }
+      await db
+        .update(schema.paymentIntents)
+        .set({
+          status: args.reason === "cancelled" ? "cancelled" : "failed",
+        })
+        .where(
+          and(
+            eq(schema.paymentIntents.id, intent.id),
+            eq(schema.paymentIntents.status, "awaiting_payment"),
+          ),
+        );
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -4247,7 +4729,7 @@ export const Actions = {
 
   resolveIncompletePayment: defineAction({
     description:
-      "Resolves an incomplete Pi payment reported by Pi.authenticate's onIncompletePaymentFound: completes it on the Pi Platform when it was approved and has a transaction (creating its escrow order if it maps to a payment intent), otherwise cancels it server-side.",
+      "Resolves an incomplete Pi payment reported by Pi.authenticate's onIncompletePaymentFound: completes it on the Pi Platform when it was approved and has a transaction (creating its escrow order if it maps to a payment intent, or a tracked refund-pending order if the money cannot be matched to an intent — paid money is never cancelled away or orphaned), otherwise cancels it server-side.",
     request: z.object({
       auth: piAuthShape,
       paymentId: z.string().trim().min(1).max(128),
@@ -4281,47 +4763,130 @@ export const Actions = {
         return { ok: true, resolution: "already_done", orderId: null };
 
       const db = ctx.db<typeof schema>();
-      const intentRows = await db
+      // Find the intent by stored payment id, else by the metadata
+      // intent id (approval may have crashed before claiming the id).
+      let intentRows = await db
         .select()
         .from(schema.paymentIntents)
         .where(eq(schema.paymentIntents.piPaymentId, args.paymentId))
         .limit(1);
+      if (!intentRows[0] && payment.metadata?.intentId != null) {
+        const metaId = Number(payment.metadata.intentId);
+        if (Number.isInteger(metaId) && metaId > 0)
+          intentRows = await db
+            .select()
+            .from(schema.paymentIntents)
+            .where(eq(schema.paymentIntents.id, metaId))
+            .limit(1);
+      }
       const intent = intentRows[0];
+      const intentMatches =
+        intent != null &&
+        intent.buyerPiUid === user.piUid &&
+        amountsEqual(payment.amount, intent.amountPi) &&
+        Number(payment.metadata?.intentId) === intent.id &&
+        (!intent.piPaymentId || intent.piPaymentId === args.paymentId);
+      const txid = payment.transaction?.txid ?? null;
+
+      // Paid money with no matching intent: track it as a refund owed
+      // to the buyer instead of orphaning it in the app wallet.
+      const orphanRefundOrder = async (): Promise<number> => {
+        const existing = await db
+          .select({ id: schema.orders.id })
+          .from(schema.orders)
+          .where(eq(schema.orders.piPaymentId, args.paymentId))
+          .limit(1);
+        if (existing[0]) return existing[0].id;
+        const buyerRows = await db
+          .select()
+          .from(schema.users)
+          .where(eq(schema.users.piUid, user.piUid))
+          .limit(1);
+        const amount = roundPi(payment.amount);
+        try {
+          const inserted = await db
+            .insert(schema.orders)
+            .values({
+              gigId: null,
+              title: "دفعة بدون طلب مطابق",
+              source: "gig",
+              buyerName: user.username,
+              buyerPiUid: user.piUid,
+              sellerPiUid: null,
+              brief: "Incomplete Pi payment with no matching intent — refund owed",
+              amountPi: amount,
+              commissionPi: 0,
+              sellerNetPi: 0,
+              status: "cancelled",
+              paymentRef: args.paymentId,
+              piPaymentId: args.paymentId,
+              piTxid: txid,
+              paymentStatus: "completed",
+              paymentCompletedAt: new Date(),
+              payoutStatus: "failed",
+              payoutError: "refund_pending_admin",
+              refundStatus: "pending",
+              refundAmountPi: amount,
+              refundDestination: buyerRows[0]?.walletAddress ?? null,
+              refundRequestedAt: new Date(),
+            })
+            .returning({ id: schema.orders.id });
+          const row = inserted[0];
+          if (!row) throw new Error("orphan refund insert returned no rows");
+          await auditMoney(ctx, {
+            orderId: row.id,
+            kind: "orphan_payment_refund_pending",
+            actorPiUid: user.piUid,
+            amountPi: amount,
+            piPaymentId: args.paymentId,
+            txid,
+          });
+          await notifyAdmin(ctx, {
+            title: "استرداد مستحق: دفعة بدون طلب",
+            titleEn: "Refund owed: payment with no order",
+            body: `الطلب #${row.id} محتاج استرداد ${amount} π للعميل ${user.username}`,
+            bodyEn: `Order #${row.id} needs a ${amount} π refund to ${user.username}`,
+            refId: row.id,
+          });
+          return row.id;
+        } catch (e) {
+          const again = await db
+            .select({ id: schema.orders.id })
+            .from(schema.orders)
+            .where(eq(schema.orders.piPaymentId, args.paymentId))
+            .limit(1);
+          if (again[0]) return again[0].id;
+          throw e;
+        }
+      };
+
       if (payment.status.developer_completed) {
-        // Completed on Pi but the order may never have been created
-        // (crash between complete and fulfill): create/link it now so
-        // escrowed money is never orphaned.
-        if (
-          intent &&
-          intent.buyerPiUid === user.piUid &&
-          payment.transaction?.txid &&
-          roundPi(payment.amount) === intent.amountPi &&
-          Number(payment.metadata?.intentId) === intent.id
-        ) {
+        if (intentMatches && txid) {
           const ready: PaymentIntentRow = {
             ...intent,
-            piTxid: payment.transaction.txid,
+            piPaymentId: args.paymentId,
+            piTxid: txid,
           };
           const done = await fulfillIntent(ctx, ready);
           ctx.invalidateQueries();
           return { ok: true, resolution: "completed", orderId: done.orderId };
         }
+        if (txid) {
+          const orderId = await orphanRefundOrder();
+          ctx.invalidateQueries();
+          return { ok: true, resolution: "completed", orderId };
+        }
         return { ok: true, resolution: "already_done", orderId: null };
       }
-      if (intent) {
-        const metaIntent = payment.metadata?.intentId;
-        if (
-          intent.buyerPiUid !== user.piUid ||
-          payment.direction !== "user_to_app" ||
-          roundPi(payment.amount) !== intent.amountPi ||
-          metaIntent == null ||
-          Number(metaIntent) !== intent.id
-        )
-          throw new Error("بيانات الدفعة المعلّقة مش متطابقة مع الطلب");
-      }
 
-      if (payment.status.developer_approved && payment.transaction?.txid && intent) {
-        const txid = payment.transaction.txid;
+      if (txid) {
+        // Money already moved on-chain: NEVER cancel this payment.
+        // Approve (if needed) + complete it on Pi, then fulfill the
+        // matching intent or track a refund.
+        if (!payment.status.developer_approved)
+          await piApi(ctx, `/payments/${encodeURIComponent(args.paymentId)}/approve`, {
+            method: "POST",
+          });
         try {
           const done = await piApi(ctx, `/payments/${encodeURIComponent(args.paymentId)}/complete`, {
             method: "POST",
@@ -4330,37 +4895,31 @@ export const Actions = {
           if (piCompleteMarkedDone(done) === false)
             throw new Error(payoutErrorCode("pi_complete_not_marked"));
         } catch (e) {
-          // The complete may have landed while its response was lost, or
-          // Pi may refuse it for a state reason — ask Pi what it actually
-          // recorded before giving up, and surface that state.
           const current = await getPiPayment(ctx, args.paymentId).catch(() => null);
-          if (current?.status.developer_completed) {
-            let orderId: number | null = null;
-            if (intent && intent.buyerPiUid === user.piUid) {
-              const ready: PaymentIntentRow = { ...intent, piTxid: txid };
-              const done = await fulfillIntent(ctx, ready);
-              orderId = done.orderId;
-            }
-            ctx.invalidateQueries();
-            return { ok: true, resolution: "completed", orderId };
+          if (!current?.status.developer_completed) {
+            const state = current
+              ? ` — حالة الدفعة عند Pi: ${piPaymentStateSummary(current)}`
+              : " — وتعذّر قراءة حالة الدفعة من Pi";
+            throw new Error(`${sanitizePaymentError(e)}${state}`);
           }
-          const state = current
-            ? ` — حالة الدفعة عند Pi: ${piPaymentStateSummary(current)}`
-            : " — وتعذّر قراءة حالة الدفعة من Pi";
-          throw new Error(`${sanitizePaymentError(e)}${state}`);
         }
-        let orderId: number | null = null;
-        if (intent && intent.buyerPiUid === user.piUid) {
+        let orderId: number;
+        if (intentMatches) {
           const ready: PaymentIntentRow = {
             ...intent,
+            piPaymentId: args.paymentId,
             piTxid: txid,
           };
-          const done = await fulfillIntent(ctx, ready);
-          orderId = done.orderId;
+          orderId = (await fulfillIntent(ctx, ready)).orderId;
+        } else {
+          orderId = await orphanRefundOrder();
         }
         ctx.invalidateQueries();
         return { ok: true, resolution: "completed", orderId };
       }
+
+      // No transaction: no money moved, safe to cancel at Pi and free
+      // the intent/offer for a fresh attempt.
       await piApi(ctx, `/payments/${encodeURIComponent(args.paymentId)}/cancel`, {
         method: "POST",
       });
