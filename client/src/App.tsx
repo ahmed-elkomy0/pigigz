@@ -14,7 +14,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
-import { detectNetworkMode, networkSwitchUrl } from "./network";
+import {
+  detectNetworkMode,
+  networkSwitchUrl,
+  type PiNetworkMode,
+} from "./network";
 import {
   formatPayoutError,
   type PayoutErrorStrings,
@@ -310,6 +314,15 @@ const ar = {
   notifLoadError: "الإشعارات مش راضية تتحمل دلوقتي — جرّب تاني.",
   notifLoginHint: "سجّل دخول عشان تشوف إشعاراتك.",
   commissionPromoNote: "أول 3 طلبات مكتملة للفريلانسر ده من غير عمولة خالص.",
+  commissionPromoApplied: "العمولة صفر — برومو أول 3 طلبات مكتملة، والفريلانسر استلم المبلغ كامل.",
+  receiptNetwork: "الشبكة",
+  receiptCommission: "العمولة",
+  networkNameTestnet: "Testnet · Test Pi",
+  networkNameMainnet: "Mainnet · Pi حقيقي",
+  networkMismatchBanner: (server: string, domain: string) =>
+    `تنبيه: السيرفر شغال دلوقتي على ${server}، رغم إن الدومين ده بتاع ${domain}. كل المبالغ والإيصالات هتتوسم بشبكة السيرفر الحقيقية.`,
+  walletNetworkNote: (network: string) =>
+    `أرقام المحفظة دي خاصة بشبكة ${network} بس، وسجل المدفوعات تحت بيوسم كل حركة بشبكتها.`,
   langToggle: "English",
   testnetBadge: "وضع التجربة · Testnet",
   networkTestnet: "Testnet · تجربة",
@@ -332,7 +345,7 @@ const ar = {
     `خدماتي ${g} · اشتريت ${b} · بعت ${s}`,
   loginHintPi: "ادخل بحساب Pi عشان تنشر خدمات وتطلب باسمك.",
   loginHintWeb:
-    "الدخول الحقيقي بيكمل من بيئة Pi الخاصة بالتطبيق (الـ Sandbox طول ما التطبيق على Testnet) — التصفح شغال من أي متصفح.",
+    "الدخول الحقيقي بيكمل من Pi Browser على Mainnet، أو من Pi Sandbox على Testnet — التصفح شغال من أي متصفح.",
   loginHintSandbox:
     "إنت في بيئة Pi Sandbox (تجربة Testnet) — الدخول بحساب Pi بيشتغل من هنا.",
   incompletePayment: (id: string) =>
@@ -340,18 +353,19 @@ const ar = {
   retryIncompleteBtn: "حاول إصلاحها تاني",
   resolvingIncomplete: "بيتم إصلاح الدفعة المعلّقة…",
   loginErrorSdk:
-    "Pi SDK مش متاح هنا. افتح PiGigz من بيئة Pi (الـ Sandbox للتجربة) وسجّل دخولك.",
+    "Pi SDK مش متاح هنا. افتح PiGigz من Pi Browser على Mainnet، أو من Pi Sandbox على Testnet، وسجّل دخولك.",
   loginErrorGeneric:
-    "الدخول مكمّلش. اتأكد إنك فاتح من بيئة Pi الخاصة بالتطبيق (الـ Sandbox طول ما التطبيق على Testnet) ومسجّل دخول بحساب Pi، ووافق على طلب الدخول.",
+    "الدخول مكمّلش. اتأكد إنك فاتح من Pi Browser على Mainnet أو Pi Sandbox على Testnet، ومسجّل دخول بحساب Pi، ووافق على طلب الدخول.",
   pinetNote:
-    "تنبيه: إنت فاتح التطبيق من لينك PiNet (app5122.pinet.com)، ودي بيئة عرض محدودة من Pi — الدخول والدفع بـ Pi مش بيكملوا منها. وPiGigz لسه تطبيق Testnet، فالدخول بيه بيكمل من بيئة Pi Sandbox الرسمية للتجربة: افتح لينك الـ Sandbox بتاع التطبيق من متصفحك وسجّل دخولك من هناك.",
+    "تنبيه: إنت فاتح PiGigz من لينك PiNet الرسمي للماينيت (app9242.pinet.com)، ودي بيئة عرض محدودة من Pi — الدخول والدفع بـ Pi ممكن ميكملوش منها. للدخول على Mainnet افتح التطبيق من Pi Browser؛ ونسخة Testnet المنفصلة دخولها من Pi Sandbox.",
   loginErrorPinet:
-    "Pi نفسه رفض الدخول برسالة «Authentication failed»: لينك PiNet مش بيكمّل تسجيل الدخول، وPiGigz تطبيق Testnet فدخوله بيكمل من بيئة Pi Sandbox الرسمية للتجربة — افتح لينك الـ Sandbox بتاع التطبيق وجرّب الدخول من هناك.",
+    "Pi نفسه رفض الدخول برسالة «Authentication failed» من بيئة PiNet المحدودة. افتح PiGigz من Pi Browser عشان تكمّل دخول Mainnet، وجرّب من هناك.",
   sandboxNote:
     "إنت دلوقتي في بيئة Pi Sandbox، وهي بيئة Pi الرسمية لتجربة تطبيقات Testnet زي PiGigz — الدخول بحساب Pi بيكمل من هنا. وافق على طلب الدخول وهيتم تسجيلك بحساب Pi بتاعك (Testnet).",
   loginErrorTestnet:
-    "Pi نفسه رفض الدخول برسالة «Authentication failed». السبب: PiGigz لسه تطبيق Testnet، وقشرة Pi Browser الحية (Mainnet) مش بتكمّل دخول تطبيقات Testnet — التحقق الداخلي بتاع Pi بيفشل بعد الموافقة على الصلاحيات على طول. الدخول للتجربة بيكمل من بيئة Pi Sandbox الرسمية: افتح لينك الـ Sandbox بتاع التطبيق وسجّل دخولك من هناك.",
+    "Pi نفسه رفض الدخول برسالة «Authentication failed». السبب: دي نسخة Testnet، وقشرة Pi Browser الحية (Mainnet) مش بتكمّل دخول تطبيقات Testnet. الدخول للتجربة بيكمل من بيئة Pi Sandbox الرسمية: افتح لينك الـ Sandbox بتاع التطبيق وسجّل دخولك من هناك.",
   openSandbox: "افتح بيئة Pi Sandbox",
+  openMainnet: "افتح PiGigz على Mainnet",
   logoAltHeader:
     "لوجو PiGigz الجديد: فريلانسر قاعد على لابتوب زجاجي وحوله كروت خدمات زجاجية — تصميم ومونتاج وترجمة — وعلامة باي زجاجية شفافة كبيرة في الخلفية",
   logoAltHero:
@@ -362,12 +376,12 @@ const ar = {
   gatePreparing: "بنجهّز Pi SDK…",
   gateStepsTitle: "الدخول بيشتغل من بيئة Pi بس:",
   gateSteps: [
-    "PiGigz لسه تطبيق Testnet، والدخول للتجربة بيكمل من بيئة Pi Sandbox الرسمية.",
-    "افتح لينك الـ Sandbox بتاع التطبيق من المتصفح، وفعّل الـ Sandbox من تطبيق Pi (Pi Utilities ← Authorize Sandbox) لو اتطلب منك.",
-    "من جوه الـ Sandbox دوس «الدخول بحساب Pi» ووافق على صلاحيات الاسم والدفع وعنوان المحفظة.",
+    "على Mainnet افتح PiGigz من Pi Browser وسجّل دخولك من هناك.",
+    "نسخة Testnet منفصلة، ودخولها بيكمل من بيئة Pi Sandbox الرسمية للتجربة.",
+    "وافق على صلاحيات الاسم والدفع وعنوان المحفظة لما Pi يطلبها.",
   ],
   gateWebNote:
-    "المتصفح العادي مفيهوش حساب Pi، فالدخول الحقيقي مش هيكمل منه — لكن التصفح والبحث شغالين عادي. وفتح التطبيق من Pi Browser مباشرة مش بيكمّل دخول تطبيقات Testnet؛ بيئة التجربة الرسمية هي الـ Sandbox.",
+    "المتصفح العادي مفيهوش حساب Pi، فالدخول الحقيقي مش هيكمل منه — لكن التصفح والبحث شغالين عادي.",
   gateIncomplete: (id: string) =>
     `عندك دفعة قديمة غير مكتملة على حسابك (رقمها ${id}) — فريق PiGigz هيكمّلها أو يلغيها يدويًا.`,
   searchLabel: "دوّر على خدمة",
@@ -440,7 +454,7 @@ const ar = {
   reviewsTitle: "تقييمات العملاء",
   loadingReviews: "بنحمّل التقييمات…",
   noReviews: "لسه مفيش تقييمات على الخدمة دي.",
-  payDialogTitle: "الدفع بـ Pi",
+  payDialogTitle: (unit: string) => `الدفع بـ ${unit}`,
   paySteps: [
     "التحقق من حساب Pi بتاعك…",
     "وقّع الدفعة من محفظتك…",
@@ -465,7 +479,7 @@ const ar = {
   gigCategoryLabel: "القسم",
   gigDescLabel: "وصف الخدمة",
   gigDescPlaceholder: "اشرح هتسلّم إيه بالظبط، عدد التعديلات، وصيغ الملفات…",
-  priceLabel: "السعر بـ Pi",
+  priceLabel: (unit: string) => `السعر بـ ${unit}`,
   daysLabel: "مدة التسليم (أيام)",
   netPreview: (v: string) =>
     `بعد عمولة PiGigz هيوصلك ${v} عن كل طلب مكتمل.`,
@@ -584,6 +598,8 @@ const ar = {
     "في دفعة قديمة لسه مخلصتش عند Pi — لازم تتقفل الأول.",
   payoutErrPiPaymentsDisabled:
     "الدفع الحقيقي بـ Pi مش مفعّل على السيرفر: المطوّر لسه محطش PI_NETWORK_API_KEY في إعدادات أسرار السيرفر.",
+  payoutErrNetworkMismatch:
+    "الدفعة متوقفة عشان شبكة الطلب مختلفة عن شبكة السيرفر الحالية — مفيش مبلغ هيتحوّل على شبكة غلط.",
   payoutErrPiStateLabel: "حالة الدفعة عند Pi:",
   payoutErrPiRecordedToLabel: "العنوان المسجّل عند Pi:",
   payoutErrPiStateUnreadable: "وتعذّر قراءة حالة الدفعة من Pi",
@@ -705,7 +721,7 @@ const ar = {
   jobTitlePlaceholder: "مثال: محتاج مونتاج لفيديو يوتيوب 10 دقايق",
   jobDescLabel: "تفاصيل الشغل المطلوب",
   jobDescPlaceholder: "اشرح المطلوب بالتفصيل، والملفات اللي هتسلّمها للفريلانسر…",
-  budgetLabel: "الميزانية بـ Pi",
+  budgetLabel: (unit: string) => `الميزانية بـ ${unit}`,
   durationLabel: "المدة المطلوبة (أيام)",
   postJobBtn: "انشر طلب الشغل",
   postingJob: "بننشر…",
@@ -733,7 +749,7 @@ const ar = {
   yourRequestNote: "ده طلب الشغل بتاعك — اختار العرض المناسب من العروض اللي وصلتك.",
   cancelJobBtn: "إلغاء طلب الشغل",
   offerFormTitle: "قدّم عرضك",
-  offerPriceLabel: "سعرك بـ Pi",
+  offerPriceLabel: (unit: string) => `سعرك بـ ${unit}`,
   offerDaysLabel: "هتسلّم في كام يوم؟",
   offerMsgLabel: "رسالتك للعميل",
   offerMsgPlaceholder: "اشرح هتنفّذ الشغل إزاي وليه إنت المناسب…",
@@ -748,7 +764,7 @@ const ar = {
   goToOrder: "روح للطلب",
   /* Wallet */
   walletTitle: "المحفظة والأرباح",
-  walletSubtitle: "كل أرقامك بالـ Pi: أرباحك كفريلانسر، ومصاريفك كعميل، واللي لسه محجوز في الضمان.",
+  walletSubtitle: (unit: string) => `كل أرقامك بالـ ${unit}: أرباحك كفريلانسر، ومصاريفك كعميل، واللي لسه محجوز في الضمان.`,
   actionWallet: "عرض محفظتك",
   loadingWallet: "بنحمّل محفظتك…",
   asFreelancer: "كفريلانسر",
@@ -853,6 +869,15 @@ const en: Dict = {
   notifLoadError: "Notifications couldn't load right now — try again.",
   notifLoginHint: "Log in to see your notifications.",
   commissionPromoNote: "This freelancer's first 3 completed orders are commission-free.",
+  commissionPromoApplied: "0 commission — first-3-completed-orders promo applied, so the freelancer received the full amount.",
+  receiptNetwork: "Network",
+  receiptCommission: "Commission",
+  networkNameTestnet: "Testnet · Test Pi",
+  networkNameMainnet: "Mainnet · real Pi",
+  networkMismatchBanner: (server, domain) =>
+    `Heads up: the server is currently running on ${server}, even though this domain is for ${domain}. Every amount and receipt is labeled with the server's actual network.`,
+  walletNetworkNote: (network) =>
+    `These wallet totals cover ${network} only; the payment history below labels each movement with its own network.`,
   langToggle: "العربية",
   testnetBadge: "Testnet · Sandbox mode",
   networkTestnet: "Testnet · trial",
@@ -874,24 +899,25 @@ const en: Dict = {
   accountCounts: (g, b, s) => `My gigs ${g} · Bought ${b} · Sold ${s}`,
   loginHintPi: "Log in with Pi to publish gigs and order under your name.",
   loginHintWeb:
-    "Real login completes inside Pi's own environment for this app (the Sandbox while it's on Testnet) — browsing works in any browser.",
+    "Real login completes in Pi Browser on Mainnet, or in the Pi Sandbox on Testnet — browsing works in any browser.",
   loginHintSandbox: "You're in the Pi Sandbox (Testnet testing) — Pi login works from here.",
   incompletePayment: (id) =>
     `You have an old incomplete payment on your account (ID ${id}) — it will be completed or cancelled manually.`,
   retryIncompleteBtn: "Try fixing again",
   resolvingIncomplete: "Fixing the stuck payment…",
-  loginErrorSdk: "The Pi SDK isn't available here. Open PiGigz inside Pi's environment (the Sandbox, for testing) and log in.",
+  loginErrorSdk: "The Pi SDK isn't available here. Open PiGigz in Pi Browser on Mainnet, or in the Pi Sandbox on Testnet, and log in.",
   loginErrorGeneric:
-    "Login didn't complete. Make sure you're in Pi's environment for this app (the Sandbox while it's on Testnet), signed in to Pi, and approve the login request.",
+    "Login didn't complete. Make sure you're in Pi Browser on Mainnet or the Pi Sandbox on Testnet, signed in to Pi, and approve the login request.",
   pinetNote:
-    "Note: you opened the app through the PiNet link (app5122.pinet.com), a limited preview environment from Pi — Pi sign-in and payments don't complete from it. PiGigz is still a Testnet app, so its sign-in completes in Pi's official Pi Sandbox test environment: open the app's Sandbox link in your browser and sign in there.",
+    "Note: you opened PiGigz through its official Mainnet PiNet link (app9242.pinet.com), a limited preview environment from Pi — Pi sign-in and payments may not complete from it. For Mainnet sign-in, open the app in Pi Browser; the separate Testnet version signs in through the Pi Sandbox.",
   loginErrorPinet:
-    "Pi itself rejected the sign-in (“Authentication failed”): the PiNet link can't complete login, and PiGigz is a Testnet app, so its sign-in completes in Pi's official Pi Sandbox test environment — open the app's Sandbox link and sign in there.",
+    "Pi itself rejected the sign-in (“Authentication failed”) in the limited PiNet environment. Open PiGigz in Pi Browser to complete Mainnet sign-in and try there.",
   sandboxNote:
     "You're in the Pi Sandbox, Pi's official environment for testing Testnet apps like PiGigz — Pi sign-in completes here. Approve the consent request and you'll be signed in with your Pi account (Testnet).",
   loginErrorTestnet:
-    "Pi itself rejected the sign-in (“Authentication failed”). The reason: PiGigz is still a Testnet app, and Pi Browser's live (Mainnet) shell doesn't complete sign-in for Testnet apps — Pi's internal validation fails right after you approve the scopes. Test sign-in completes in Pi's official Pi Sandbox environment: open the app's Sandbox link and sign in there.",
+    "Pi itself rejected the sign-in (“Authentication failed”). The reason: this is the Testnet version, and Pi Browser's live (Mainnet) shell doesn't complete sign-in for Testnet apps. Test sign-in completes in Pi's official Pi Sandbox environment: open the app's Sandbox link and sign in there.",
   openSandbox: "Open the Pi Sandbox",
+  openMainnet: "Open PiGigz on Mainnet",
   logoAltHeader:
     "The new PiGigz logo: a freelancer at a glass laptop surrounded by glass service cards — design, video editing and translation — with a large transparent glass Pi symbol in the background",
   logoAltHero:
@@ -902,12 +928,12 @@ const en: Dict = {
   gatePreparing: "Preparing the Pi SDK…",
   gateStepsTitle: "Login only works inside Pi's environment:",
   gateSteps: [
-    "PiGigz is still a Testnet app, and test sign-in completes in Pi's official Pi Sandbox environment.",
-    "Open the app's Sandbox link in your browser, and authorize the Sandbox from the Pi app (Pi Utilities → Authorize Sandbox) if it asks.",
-    "Inside the Sandbox, tap “Log in with Pi” and approve the username, payments and wallet address scopes.",
+    "On Mainnet, open PiGigz in Pi Browser and sign in there.",
+    "The Testnet version is separate, and its sign-in completes in Pi's official Pi Sandbox test environment.",
+    "Approve the username, payments and wallet address scopes when Pi asks.",
   ],
   gateWebNote:
-    "A regular browser has no Pi account, so real login can't complete there — but browsing and search work fine. Opening the app directly in Pi Browser doesn't complete sign-in for Testnet apps either; the official test environment is the Sandbox.",
+    "A regular browser has no Pi account, so real login can't complete there — but browsing and search work fine.",
   gateIncomplete: (id) =>
     `You have an old incomplete payment on your account (ID ${id}) — the PiGigz team will complete or cancel it manually.`,
   searchLabel: "Search for a service",
@@ -978,7 +1004,7 @@ const en: Dict = {
   reviewsTitle: "Client reviews",
   loadingReviews: "Loading reviews…",
   noReviews: "No reviews on this gig yet.",
-  payDialogTitle: "Pay with Pi",
+  payDialogTitle: (unit) => `Pay with ${unit}`,
   paySteps: [
     "Verifying your Pi account…",
     "Sign the payment from your wallet…",
@@ -1003,7 +1029,7 @@ const en: Dict = {
   gigCategoryLabel: "Category",
   gigDescLabel: "Gig description",
   gigDescPlaceholder: "Explain exactly what you'll deliver, number of revisions, file formats…",
-  priceLabel: "Price in Pi",
+  priceLabel: (unit) => `Price in ${unit}`,
   daysLabel: "Delivery time (days)",
   netPreview: (v) => `After the PiGigz commission you'll receive ${v} for each completed order.`,
   netPreviewPromo: (v) => `Your first 3 completed orders are commission-free — you'll receive the full ${v} per order.`,
@@ -1118,6 +1144,8 @@ const en: Dict = {
     "An earlier payment on Pi is still unfinished — it has to be completed or cancelled first.",
   payoutErrPiPaymentsDisabled:
     "Real Pi payments aren't enabled on the server: the developer hasn't set PI_NETWORK_API_KEY in the server secrets yet.",
+  payoutErrNetworkMismatch:
+    "This payout is stopped because the order network differs from the server's current network — no money will move on the wrong network.",
   payoutErrPiStateLabel: "Pi payment state:",
   payoutErrPiRecordedToLabel: "Address on Pi's record:",
   payoutErrPiStateUnreadable: "and Pi's payment state couldn't be read",
@@ -1236,7 +1264,7 @@ const en: Dict = {
   jobTitlePlaceholder: "Example: Need editing for a 10-minute YouTube video",
   jobDescLabel: "Details of the work needed",
   jobDescPlaceholder: "Explain what's needed in detail, and the files you'll hand to the freelancer…",
-  budgetLabel: "Budget in Pi",
+  budgetLabel: (unit) => `Budget in ${unit}`,
   durationLabel: "Required duration (days)",
   postJobBtn: "Post the job request",
   postingJob: "Posting…",
@@ -1256,7 +1284,7 @@ const en: Dict = {
   yourRequestNote: "This is your job request — pick the right offer from the ones you received.",
   cancelJobBtn: "Cancel job request",
   offerFormTitle: "Submit your offer",
-  offerPriceLabel: "Your price in Pi",
+  offerPriceLabel: (unit) => `Your price in ${unit}`,
   offerDaysLabel: "Delivery in how many days?",
   offerMsgLabel: "Your message to the client",
   offerMsgPlaceholder: "Explain how you'll do the work and why you're the right fit…",
@@ -1270,7 +1298,7 @@ const en: Dict = {
   acceptPaySuccess: "Offer accepted and the payment is held in escrow",
   goToOrder: "Go to the order",
   walletTitle: "Wallet & earnings",
-  walletSubtitle: "All your numbers in Pi: your earnings as a freelancer, your spending as a client, and what's still held in escrow.",
+  walletSubtitle: (unit) => `All your numbers in ${unit}: your earnings as a freelancer, your spending as a client, and what's still held in escrow.`,
   actionWallet: "Viewing your wallet",
   loadingWallet: "Loading your wallet…",
   asFreelancer: "As a freelancer",
@@ -1372,6 +1400,23 @@ const es: Dict = {
   cancelBtn: "Cancelar",
   approveBtn: (v) => `Soy el cliente · Recibido, liberar ${v} al freelancer`,
   deliverBtn: "Entregar",
+  commissionPromoNote: "Los primeros 3 pedidos completados de este freelancer no tienen comisión.",
+  commissionPromoApplied: "Comisión 0 — se aplicó la promoción de los primeros 3 pedidos completados y el freelancer recibió el importe completo.",
+  receiptNetwork: "Red",
+  receiptCommission: "Comisión",
+  networkNameTestnet: "Testnet · Test Pi",
+  networkNameMainnet: "Mainnet · Pi real",
+  networkMismatchBanner: (server, domain) =>
+    `Atención: el servidor está funcionando en ${server}, aunque este dominio es de ${domain}. Cada importe y recibo se etiqueta con la red real del servidor.`,
+  walletNetworkNote: (network) =>
+    `Estos totales de la cartera cubren solo ${network}; el historial de abajo etiqueta cada movimiento con su propia red.`,
+  payDialogTitle: (unit) => `Pagar con ${unit}`,
+  priceLabel: (unit) => `Precio en ${unit}`,
+  budgetLabel: (unit) => `Presupuesto en ${unit}`,
+  offerPriceLabel: (unit) => `Tu precio en ${unit}`,
+  walletSubtitle: (unit) => `Todas tus cifras en ${unit}: tus ganancias como freelancer, tus gastos como cliente y lo que sigue en garantía.`,
+  payoutErrNetworkMismatch:
+    "Este pago está detenido porque la red del pedido difiere de la red actual del servidor: no se moverá dinero en la red equivocada.",
   receiptTitle: "Recibo de pago",
   receiptEscrow: "Pago del cliente en garantía",
   receiptPayout: "Liberación de la garantía al freelancer",
@@ -1405,6 +1450,18 @@ const I18nCtx = createContext<{
 
 function useI18n() {
   return useContext(I18nCtx);
+}
+
+/* Money network: the SERVER's payment network (from getPaymentConfig),
+ * never the hostname. The Mainnet domain can be running Testnet payments,
+ * and amounts must say Test Pi then. Defaults to Testnet until the server
+ * confirms otherwise, so real Pi is never claimed by accident. */
+const MoneyNetworkCtx = createContext<PiNetworkMode>("testnet");
+function useMoneyNetwork(): PiNetworkMode {
+  return useContext(MoneyNetworkCtx);
+}
+function moneyUnit(network: PiNetworkMode): string {
+  return network === "testnet" ? "Test Pi" : "Pi";
 }
 
 /* ------------------------------------------------------------------ */
@@ -1573,8 +1630,9 @@ function FavHeartBtn({
   );
 }
 
-function fmtPi(n: number): string {
-  return `${n.toLocaleString("en-US", { maximumFractionDigits: 4 })} π`;
+function fmtPi(n: number, network: PiNetworkMode = "testnet"): string {
+  const amount = n.toLocaleString("en-US", { maximumFractionDigits: 4 });
+  return network === "testnet" ? `${amount} Test Pi` : `${amount} π`;
 }
 
 function fmtDate(iso: string, lang: Lang): string {
@@ -1603,6 +1661,9 @@ function fmtDateTime(iso: string, lang: Lang): string {
 type ReceiptEntry = {
   kind: "escrow" | "payout";
   amountPi: number;
+  network: PiNetworkMode;
+  commissionPi?: number;
+  commissionFreePromo?: boolean;
   statusLabel: string;
   txid: string | null;
   at: string | null;
@@ -1623,14 +1684,29 @@ function ReceiptRows({ entries, signed = false }: { entries: ReceiptEntry[]; sig
             </strong>
             <strong className="shrink-0 font-display text-base">
               {signed ? (e.kind === "escrow" ? "−" : "+") : ""}
-              {fmtPi(e.amountPi)}
+              {fmtPi(e.amountPi, e.network)}
             </strong>
           </div>
           <dl className="mt-2 space-y-1.5 text-xs leading-relaxed">
             <div className="flex flex-wrap gap-x-2">
               <dt className="shrink-0 text-[var(--dim)]">{t.receiptAmount}:</dt>
-              <dd className="font-bold">{fmtPi(e.amountPi)}</dd>
+              <dd className="font-bold">{fmtPi(e.amountPi, e.network)}</dd>
             </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt className="shrink-0 text-[var(--dim)]">{t.receiptNetwork}:</dt>
+              <dd className="font-bold">
+                {e.network === "testnet" ? t.networkNameTestnet : t.networkNameMainnet}
+              </dd>
+            </div>
+            {e.kind === "payout" && e.commissionPi != null && (
+              <div className="flex flex-wrap gap-x-2">
+                <dt className="shrink-0 text-[var(--dim)]">{t.receiptCommission}:</dt>
+                <dd className="font-bold">{fmtPi(e.commissionPi, e.network)}</dd>
+              </div>
+            )}
+            {e.kind === "payout" && e.commissionFreePromo && (
+              <p className="font-bold text-[var(--gold)]">{t.commissionPromoApplied}</p>
+            )}
             {e.at && (
               <div className="flex flex-wrap gap-x-2">
                 <dt className="shrink-0 text-[var(--dim)]">{t.receiptTime}:</dt>
@@ -1785,7 +1861,7 @@ function detectPiSandbox(): boolean {
 }
 
 /**
- * Whether this page is framed by PiNet (app5122.pinet.com) — Pi's public
+ * Whether this page is framed by PiNet (Mainnet: app9242.pinet.com) — Pi's public
  * web gateway, which embeds the app's registered frontend URL in an
  * iframe. PiNet is a limited preview environment, not the full Pi Browser
  * app shell: the Pi SDK itself refuses payments there
@@ -1843,8 +1919,10 @@ type PiSession = {
   walletAddress?: string;
 };
 
-/** This app's official Pi Sandbox link — the Testnet test environment where Pi login completes for this staging app. */
+/** This app's official Pi Sandbox link — the Testnet test environment where Pi login completes for the staging app. */
 const PI_SANDBOX_URL = "https://sandbox.minepi.com/mobile-app-ui/app/pigigz-bt8b";
+/** Official Mainnet PiNet link; sign-in itself completes in Pi Browser. */
+const PI_MAINNET_URL = "https://app9242.pinet.com";
 
 // v2: sessions saved before the wallet_address scope was added are dropped,
 // so every user signs in again and grants the new scopes.
@@ -1897,6 +1975,7 @@ type RealPaymentResult = {
   amountPi: number;
   commissionPi: number;
   sellerNetPi: number;
+  network: PiNetworkMode;
 };
 
 /**
@@ -2075,12 +2154,12 @@ function LoginGate({
             <p className="mt-2 text-[var(--dim)]">{t.gateWebNote}</p>
           </div>
           <a
-            href={PI_SANDBOX_URL}
+            href={NETWORK_MODE === "mainnet" ? PI_MAINNET_URL : PI_SANDBOX_URL}
             target="_blank"
             rel="noreferrer"
             className="mt-4 inline-block rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-black text-[#3b1145]"
           >
-            {t.openSandbox}
+            {NETWORK_MODE === "mainnet" ? t.openMainnet : t.openSandbox}
           </a>
         </>
       )}
@@ -2094,12 +2173,12 @@ function LoginGate({
       )}
       {loginError && loginSandboxHint && (
         <a
-          href={PI_SANDBOX_URL}
+          href={NETWORK_MODE === "mainnet" ? PI_MAINNET_URL : PI_SANDBOX_URL}
           target="_blank"
           rel="noreferrer"
           className="mt-3 inline-block rounded-full bg-[var(--gold)] px-6 py-3 font-display text-base font-black text-[#3b1145]"
         >
-          {t.openSandbox}
+          {NETWORK_MODE === "mainnet" ? t.openMainnet : t.openSandbox}
         </a>
       )}
     </div>
@@ -2116,24 +2195,35 @@ function PaymentSheet({
 }: {
   amountPi: number;
   step: number;
-  result: { paymentRef: string; amountPi: number; commissionPi: number; sellerNetPi: number } | null;
+  result: {
+    paymentRef: string;
+    amountPi: number;
+    commissionPi: number;
+    sellerNetPi: number;
+    network?: PiNetworkMode;
+  } | null;
   onDone: () => void;
   doneLabel: string;
 }) {
   const { t } = useI18n();
+  const moneyNetwork = useMoneyNetwork();
+  const network = result?.network ?? moneyNetwork;
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={t.payDialogTitle}
+      aria-label={t.payDialogTitle(moneyUnit(network))}
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center"
     >
       <div className="pg-glass w-full max-w-md rounded-t-3xl bg-[var(--surface)] p-6 pb-safe sm:rounded-3xl">
         <p className="text-center font-display text-xl font-black">
-          {t.payDialogTitle} <span className="text-sm font-bold text-[var(--dim)]">· Testnet</span>
+          {t.payDialogTitle(moneyUnit(network))}{" "}
+          <span className="text-sm font-bold text-[var(--dim)]">
+            · {network === "testnet" ? t.networkNameTestnet : t.networkNameMainnet}
+          </span>
         </p>
         <p className="mt-1 text-center font-display text-3xl font-black text-[var(--gold)]">
-          {fmtPi(amountPi)}
+          {fmtPi(amountPi, network)}
         </p>
         {step < 4 ? (
           <ol className="mt-6 space-y-4">
@@ -2168,15 +2258,15 @@ function PaymentSheet({
                 </p>
                 <p className="flex justify-between">
                   <span>{t.payPaid}</span>
-                  <span>{fmtPi(result.amountPi)}</span>
+                  <span>{fmtPi(result.amountPi, network)}</span>
                 </p>
                 <p className="flex justify-between">
                   <span>{t.commissionLine}</span>
-                  <span>{fmtPi(result.commissionPi)}</span>
+                  <span>{fmtPi(result.commissionPi, network)}</span>
                 </p>
                 <p className="flex justify-between font-bold">
                   <span>{t.payNetLine}</span>
-                  <span>{fmtPi(result.sellerNetPi)}</span>
+                  <span>{fmtPi(result.sellerNetPi, network)}</span>
                 </p>
               </div>
             )}
@@ -2546,8 +2636,8 @@ const SEED_DEMO_NOTIFICATIONS: DemoNotification[] = [
     kind: "new_order",
     title: { ar: "طلب جديد على خدمتك", en: "New order on your gig" },
     body: {
-      ar: "omar.buyer طلب «شعار + هوية كاملة» مقابل 25 π",
-      en: "omar.buyer ordered “Logo + full identity” for 25 π",
+      ar: "omar.buyer طلب «شعار + هوية كاملة» مقابل 25 Test Pi (Testnet)",
+      en: "omar.buyer ordered “Logo + full identity” for 25 Test Pi (Testnet)",
     },
     createdAt: "2026-11-28T10:30:00.000Z",
     read: false,
@@ -2568,8 +2658,8 @@ const SEED_DEMO_NOTIFICATIONS: DemoNotification[] = [
     kind: "order_approved",
     title: { ar: "تم اعتماد طلبك", en: "Your order was approved" },
     body: {
-      ar: "fares.stores اعتمد «تصميم 10 منشورات» — 12 π في طريقها لمحفظتك",
-      en: "fares.stores approved “10 social media designs” — 12 π is on its way to your wallet",
+      ar: "fares.stores اعتمد «تصميم 10 منشورات» — 12 Test Pi (Testnet) في طريقها لمحفظتك",
+      en: "fares.stores approved “10 social media designs” — 12 Test Pi (Testnet) is on its way to your wallet",
     },
     createdAt: "2026-11-27T18:40:00.000Z",
     read: true,
@@ -2579,8 +2669,8 @@ const SEED_DEMO_NOTIFICATIONS: DemoNotification[] = [
     kind: "new_offer",
     title: { ar: "عرض جديد على طلب شغلك", en: "New offer on your job request" },
     body: {
-      ar: "omar.dev قدّم عرض بـ 75 π على «محتاج متجر إلكتروني بسيط»",
-      en: "omar.dev offered 75 π on “Need a simple online store”",
+      ar: "omar.dev قدّم عرض بـ 75 Test Pi (Testnet) على «محتاج متجر إلكتروني بسيط»",
+      en: "omar.dev offered 75 Test Pi (Testnet) on “Need a simple online store”",
     },
     createdAt: "2026-11-27T12:05:00.000Z",
     read: false,
@@ -2608,16 +2698,16 @@ const SIM_DEMO_NOTIFICATIONS: Array<{
     kind: "new_order",
     title: { ar: "طلب جديد على خدمتك", en: "New order on your gig" },
     body: {
-      ar: "huda.brands طلبت «هوية بصرية كاملة» مقابل 40 π",
-      en: "huda.brands ordered “Full brand identity” for 40 π",
+      ar: "huda.brands طلبت «هوية بصرية كاملة» مقابل 40 Test Pi (Testnet)",
+      en: "huda.brands ordered “Full brand identity” for 40 Test Pi (Testnet)",
     },
   },
   {
     kind: "new_offer",
     title: { ar: "عرض جديد على طلب شغلك", en: "New offer on your job request" },
     body: {
-      ar: "karim.translates قدّم عرض بـ 18 π على «ترجمة دليل مستخدم»",
-      en: "karim.translates offered 18 π on “Translate a user guide”",
+      ar: "karim.translates قدّم عرض بـ 18 Test Pi (Testnet) على «ترجمة دليل مستخدم»",
+      en: "karim.translates offered 18 Test Pi (Testnet) on “Translate a user guide”",
     },
   },
   {
@@ -2663,6 +2753,7 @@ function NotificationsBell({ demo, session }: { demo: boolean; session: PiSessio
     id: number;
     title: string;
     body: string;
+    network: PiNetworkMode;
     createdAt: string;
     read: boolean;
   }> = demo
@@ -2670,6 +2761,7 @@ function NotificationsBell({ demo, session }: { demo: boolean; session: PiSessio
         id: n.id,
         title: tx(n.title, lang),
         body: tx(n.body, lang),
+        network: "testnet" as const,
         createdAt: n.createdAt,
         read: n.read,
       }))
@@ -2677,6 +2769,7 @@ function NotificationsBell({ demo, session }: { demo: boolean; session: PiSessio
         id: n.id,
         title: lang === "ar" ? n.title : (n.titleEn ?? n.title),
         body: lang === "ar" ? n.body : (n.bodyEn ?? n.body),
+        network: n.network,
         createdAt: n.createdAt,
         read: n.read,
       }));
@@ -2794,6 +2887,10 @@ function NotificationsBell({ demo, session }: { demo: boolean; session: PiSessio
                           </span>
                           <span className="mt-0.5 block text-sm leading-relaxed text-[var(--dim)]">
                             {n.body}
+                            {n.network === "testnet" &&
+                              n.body.includes("π") &&
+                              !n.body.includes("Test Pi") &&
+                              ` · ${t.networkNameTestnet}`}
                           </span>
                           <span className="mt-1 block text-xs text-[var(--dim)]">
                             {fmtDate(n.createdAt, lang)}
@@ -2933,6 +3030,14 @@ export function App() {
     queryKey: ["stats"],
     queryFn: () => api.getStats({}),
   });
+  const paymentConfig = useQuery({
+    queryKey: ["paymentConfig"],
+    queryFn: () => api.getPaymentConfig({}),
+  });
+  // Server network is the money truth; demo money is always Testnet.
+  const moneyNetwork: PiNetworkMode = demo
+    ? "testnet"
+    : (paymentConfig.data?.network ?? "testnet");
 
   // Orders needing my action: as seller, paid orders awaiting delivery;
   // as buyer, delivered orders awaiting my approval. Same cache key as
@@ -3099,7 +3204,11 @@ export function App() {
       if (detail.includes("Authentication failed") && inPiNet) {
         setLoginError(t.loginErrorPinet);
         setLoginSandboxHint(true);
-      } else if (detail.includes("Authentication failed") && !inSandbox) {
+      } else if (
+        detail.includes("Authentication failed") &&
+        NETWORK_MODE === "testnet" &&
+        !inSandbox
+      ) {
         setLoginError(t.loginErrorTestnet);
         setLoginSandboxHint(true);
       } else {
@@ -3190,6 +3299,7 @@ export function App() {
 
   return (
     <I18nCtx.Provider value={{ lang, t, setLang }}>
+     <MoneyNetworkCtx.Provider value={moneyNetwork}>
       <div
         dir={lang === "ar" ? "rtl" : "ltr"}
         lang={lang}
@@ -3306,8 +3416,17 @@ export function App() {
                 </button>
               ))}
             </div>
-            <p className={`mt-2 rounded-xl px-3 py-1.5 text-xs font-bold ${NETWORK_MODE === "mainnet" ? "bg-emerald-500/20 text-emerald-100" : "bg-amber-500/20 text-amber-100"}`}>
-              {NETWORK_MODE === "mainnet" ? t.networkBannerMainnet : t.networkBannerTestnet}
+            <p className={`mt-2 rounded-xl px-3 py-1.5 text-xs font-bold ${moneyNetwork === "mainnet" ? "bg-emerald-500/20 text-emerald-100" : "bg-amber-500/20 text-amber-100"}`}>
+              {moneyNetwork === "mainnet" ? t.networkBannerMainnet : t.networkBannerTestnet}
+              {!demo && paymentConfig.data && moneyNetwork !== NETWORK_MODE && (
+                <>
+                  {" "}
+                  {t.networkMismatchBanner(
+                    moneyNetwork === "testnet" ? t.networkNameTestnet : t.networkNameMainnet,
+                    NETWORK_MODE === "testnet" ? t.networkNameTestnet : t.networkNameMainnet,
+                  )}
+                </>
+              )}
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-2 pb-1">
               {session ? (
@@ -3369,12 +3488,12 @@ export function App() {
             {loginError && loginSandboxHint && !session && (
               <p className="pb-2">
                 <a
-                  href={PI_SANDBOX_URL}
+                  href={NETWORK_MODE === "mainnet" ? PI_MAINNET_URL : PI_SANDBOX_URL}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-block rounded-full bg-[var(--gold)] px-4 py-2 font-display text-sm font-black text-[#3b1145]"
                 >
-                  {t.openSandbox}
+                  {NETWORK_MODE === "mainnet" ? t.openMainnet : t.openSandbox}
                 </a>
               </p>
             )}
@@ -3421,7 +3540,7 @@ export function App() {
                       {t.statCompleted(stats.data.completedCount)}
                     </span>
                     <span className="rounded-full bg-white/10 px-3 py-1.5">
-                      {t.statVolume(fmtPi(stats.data.volumePi))}
+                      {t.statVolume(fmtPi(stats.data.volumePi, stats.data.network))}
                     </span>
                   </div>
                 )}
@@ -3665,6 +3784,7 @@ export function App() {
         )}
         {!demo && <SuggestionsFab session={session} loginGateProps={loginGateProps} />}
       </div>
+     </MoneyNetworkCtx.Provider>
     </I18nCtx.Provider>
   );
 }
@@ -5496,6 +5616,7 @@ function GigCard({
   onOpenProfile?: (uid: string) => void;
 }) {
   const { t } = useI18n();
+  const moneyNetwork = useMoneyNetwork();
   const fav = useFavoriteToggle(gig.id);
   return (
     <article
@@ -5594,7 +5715,7 @@ function GigCard({
         <div className="mt-3 flex items-end justify-between border-t border-[var(--border)] pt-3">
           <p>
             <span className="font-display text-2xl font-black text-[var(--gold)]">
-              {fmtPi(gig.pricePi)}
+              {fmtPi(gig.pricePi, moneyNetwork)}
             </span>
             <span className="block text-xs text-[var(--dim)]">{t.deliveryIn(gig.deliveryDays)}</span>
           </p>
@@ -5627,6 +5748,7 @@ function GigDetail({
   onOpenProfile: (uid: string) => void;
 }) {
   const { t, lang } = useI18n();
+  const moneyNetwork = useMoneyNetwork();
   const queryClient = useQueryClient();
   const fav = useFavoriteToggle(gigId);
   const gigs = useQuery({
@@ -5654,6 +5776,7 @@ function GigDetail({
     amountPi: number;
     commissionPi: number;
     sellerNetPi: number;
+    network?: PiNetworkMode;
   } | null>(null);
   const [payError, setPayError] = useState<string | null>(null);
 
@@ -5844,15 +5967,15 @@ function GigDetail({
           <div className="mt-5 rounded-[var(--radius)] bg-[var(--surface-alt)] p-4">
             <p className="flex items-baseline justify-between">
               <span className="font-semibold">{t.totalPrice}</span>
-              <span className="font-display text-3xl font-black">{fmtPi(gig.pricePi)}</span>
+              <span className="font-display text-3xl font-black">{fmtPi(gig.pricePi, moneyNetwork)}</span>
             </p>
             <p className="mt-2 flex justify-between text-sm text-[var(--dim)]">
               <span>{t.commissionLine}</span>
-              <span>{fmtPi(commission)}</span>
+              <span>{fmtPi(commission, moneyNetwork)}</span>
             </p>
             <p className="flex justify-between text-sm text-[var(--dim)]">
               <span>{t.sellerNetLine}</span>
-              <span>{fmtPi(sellerNet)}</span>
+              <span>{fmtPi(sellerNet, moneyNetwork)}</span>
             </p>
             {promoFree && (
               <p className="mt-2 text-sm font-semibold text-[var(--gold)]">
@@ -5910,7 +6033,7 @@ function GigDetail({
                 disabled={payStep != null || !realPayments}
                 className="w-full rounded-full bg-[var(--gold)] py-3.5 font-display text-lg font-black text-[#3b1145] disabled:opacity-60"
               >
-                {realPayments ? t.payBtn(fmtPi(gig.pricePi)) : t.paymentsOffBtn}
+                {realPayments ? t.payBtn(fmtPi(gig.pricePi, moneyNetwork)) : t.paymentsOffBtn}
               </button>
               <p className="text-center text-xs leading-relaxed text-[var(--dim)]">
                 {realPayments ? t.payRealNote : t.paySimNote}
@@ -5970,6 +6093,7 @@ function SellPanel({
   onJumped?: () => void;
 }) {
   const { t } = useI18n();
+  const moneyNetwork = useMoneyNetwork();
   const queryClient = useQueryClient();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -6303,7 +6427,7 @@ function SellPanel({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label htmlFor="gig-price" className="mb-1 block font-semibold">
-                  {t.priceLabel}
+                  {t.priceLabel(moneyUnit(moneyNetwork))}
                 </label>
                 <input
                   id="gig-price"
@@ -6350,8 +6474,8 @@ function SellPanel({
             {price && Number(price) > 0 && (
               <p className="rounded-xl bg-[var(--surface-alt)] px-4 py-3 text-sm">
                 {wallet.data != null && wallet.data.soldCompleted < 3
-                  ? t.netPreviewPromo(fmtPi(Number(price)))
-                  : t.netPreview(fmtPi(Math.round(Number(price) * 0.9 * 10000) / 10000))}
+                  ? t.netPreviewPromo(fmtPi(Number(price), moneyNetwork))
+                  : t.netPreview(fmtPi(Math.round(Number(price) * 0.9 * 10000) / 10000, moneyNetwork))}
               </p>
             )}
             {error && (
@@ -6392,7 +6516,7 @@ function SellPanel({
                     <div className="min-w-0">
                       <p className="font-display font-bold">{g.title}</p>
                       <p className="text-sm text-[var(--dim)]">
-                        {g.sellerName} · {t.cat[g.category]} · {fmtPi(g.pricePi)} ·{" "}
+                        {g.sellerName} · {t.cat[g.category]} · {fmtPi(g.pricePi, moneyNetwork)} ·{" "}
                         {g.status === "active" ? t.gigActive : t.gigPausedState}
                       </p>
                     </div>
@@ -6458,6 +6582,7 @@ function JobsPanel({
   onOpenProfile: (uid: string) => void;
 }) {
   const { t } = useI18n();
+  const moneyNetwork = useMoneyNetwork();
   const queryClient = useQueryClient();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -6591,7 +6716,7 @@ function JobsPanel({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="job-budget" className="mb-1 block font-semibold">
-                    {t.budgetLabel}
+                    {t.budgetLabel(moneyUnit(moneyNetwork))}
                   </label>
                   <input
                     id="job-budget"
@@ -6671,6 +6796,7 @@ function JobRequestCard({
   onOpenProfile: (uid: string) => void;
 }) {
   const { t, lang } = useI18n();
+  const moneyNetwork = useMoneyNetwork();
   const queryClient = useQueryClient();
   const [showOffers, setShowOffers] = useState(false);
   const [price, setPrice] = useState("");
@@ -6685,6 +6811,7 @@ function JobRequestCard({
     amountPi: number;
     commissionPi: number;
     sellerNetPi: number;
+    network?: PiNetworkMode;
   } | null>(null);
 
   const isOwner = !!session && !!req.buyerPiUid && req.buyerPiUid === session.piUid;
@@ -6827,7 +6954,7 @@ function JobRequestCard({
       </p>
       <div className="mt-3 flex flex-wrap gap-2 text-sm font-semibold">
         <span className="rounded-full border border-[var(--border)] px-3 py-1.5">
-          {t.budgetLine(fmtPi(req.budgetPi))}
+          {t.budgetLine(fmtPi(req.budgetPi, moneyNetwork))}
         </span>
         <span className="rounded-full border border-[var(--border)] px-3 py-1.5">
           {t.durationLine(req.durationDays)}
@@ -6895,7 +7022,7 @@ function JobRequestCard({
                     <strong>{o.sellerName}</strong>
                   )}
                   <span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold">
-                    {t.offerPrice(fmtPi(o.pricePi))}
+                    {t.offerPrice(fmtPi(o.pricePi, moneyNetwork))}
                   </span>
                   <span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold">
                     {t.offerDays(o.deliveryDays)}
@@ -6961,7 +7088,7 @@ function JobRequestCard({
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label htmlFor={`offer-price-${req.id}`} className="mb-1 block text-sm font-semibold">
-                        {t.offerPriceLabel}
+                        {t.offerPriceLabel(moneyUnit(moneyNetwork))}
                       </label>
                       <input
                         id={`offer-price-${req.id}`}
@@ -7393,6 +7520,7 @@ function OrderCard({
     chain_tx_mismatch: t.payoutErrChainMismatch,
     pi_ongoing_payment: t.payoutErrOngoingPayment,
     pi_payments_disabled: t.payoutErrPiPaymentsDisabled,
+    network_mismatch: t.payoutErrNetworkMismatch,
     piStateLabel: t.payoutErrPiStateLabel,
     piRecordedToLabel: t.payoutErrPiRecordedToLabel,
     piStateUnreadable: t.payoutErrPiStateUnreadable,
@@ -7484,17 +7612,22 @@ function OrderCard({
       <div className="mt-3 grid grid-cols-3 gap-2 text-center text-sm">
         <div className="rounded-xl border border-[var(--border)] py-2.5">
           <span className="block text-xs text-[var(--dim)]">{t.paidInEscrow}</span>
-          <strong className="font-display text-base">{fmtPi(order.amountPi)}</strong>
+          <strong className="font-display text-base">{fmtPi(order.amountPi, order.network)}</strong>
         </div>
         <div className="rounded-xl border border-[var(--border)] py-2.5">
           <span className="block text-xs text-[var(--dim)]">{t.commissionLine}</span>
-          <strong className="font-display text-base">{fmtPi(order.commissionPi)}</strong>
+          <strong className="font-display text-base">{fmtPi(order.commissionPi, order.network)}</strong>
         </div>
         <div className="rounded-xl border border-[var(--border)] py-2.5">
           <span className="block text-xs text-[var(--dim)]">{t.netFreelancer}</span>
-          <strong className="font-display text-base">{fmtPi(order.sellerNetPi)}</strong>
+          <strong className="font-display text-base">{fmtPi(order.sellerNetPi, order.network)}</strong>
         </div>
       </div>
+      {order.commissionFreePromo && (
+        <p className="mt-2 text-sm font-bold text-[var(--gold)]">
+          {t.commissionPromoApplied}
+        </p>
+      )}
       <p className="mt-2 break-all text-xs text-[var(--dim)]">
         {t.paymentRefLabel}{" "}
         <span dir="ltr" className="font-mono">{order.paymentRef}</span>
@@ -7505,6 +7638,9 @@ function OrderCard({
           {
             kind: "escrow",
             amountPi: order.amountPi,
+            network: order.network,
+            commissionPi: order.commissionPi,
+            commissionFreePromo: order.commissionFreePromo,
             statusLabel: t.paymentStatus[order.paymentStatus] ?? order.paymentStatus,
             txid: order.piTxid,
             at: order.paymentCompletedAt ?? order.createdAt,
@@ -7514,6 +7650,9 @@ function OrderCard({
                 {
                   kind: "payout" as const,
                   amountPi: order.sellerNetPi,
+                  network: order.network,
+                  commissionPi: order.commissionPi,
+                  commissionFreePromo: order.commissionFreePromo,
                   statusLabel: order.payoutStatus
                     ? (t.payoutStatus[order.payoutStatus] ?? order.payoutStatus)
                     : t.status[order.status],
@@ -7759,7 +7898,7 @@ function OrderCard({
                 }}
                 className="rounded-full bg-[var(--success)] px-6 py-3 font-display text-base font-bold text-[#052e1b] disabled:opacity-60"
               >
-                {t.approveBtn(fmtPi(order.sellerNetPi))}
+                {t.approveBtn(fmtPi(order.sellerNetPi, order.network))}
               </button>
             )}
             {(isBuyer || isSeller) && !isLegacy && session && (
@@ -7834,7 +7973,7 @@ function OrderCard({
               : order.refundStatus === "failed"
                 ? t.refundFailedLabel
                 : t.refundPendingLabel}
-            {order.refundAmountPi != null && ` · ${fmtPi(order.refundAmountPi)}`}
+            {order.refundAmountPi != null && ` · ${fmtPi(order.refundAmountPi, order.network)}`}
           </p>
           {order.refundTxid && (
             <p className="mt-1 break-all font-mono text-xs" dir="ltr">
@@ -7986,7 +8125,12 @@ function WalletPanel({
   return (
     <section aria-label={t.nav.wallet} className="mt-5">
       <h2 className="font-display text-2xl font-black">{t.walletTitle}</h2>
-      <p className="mt-1 leading-relaxed text-[var(--dim)]">{t.walletSubtitle}</p>
+      <p className="mt-1 leading-relaxed text-[var(--dim)]">{t.walletSubtitle(moneyUnit(w?.network ?? "testnet"))}</p>
+      {w && (
+        <p className="mt-1 text-sm font-bold text-[var(--gold)]">
+          {t.walletNetworkNote(w.network === "testnet" ? t.networkNameTestnet : t.networkNameMainnet)}
+        </p>
+      )}
 
       {!session ? (
         <div className="mt-4">
@@ -8003,21 +8147,21 @@ function WalletPanel({
             <p className="mt-4">
               <span className="block text-sm text-[var(--dim)]">{t.earnedReleased}</span>
               <span className="font-display text-4xl font-black text-[var(--success)]">
-                {fmtPi(w.earnedPi)}
+                {fmtPi(w.earnedPi, w.network)}
               </span>
             </p>
             <dl className="mt-4 space-y-2 border-t border-[var(--border)] pt-3 text-sm">
               <div className="flex justify-between">
                 <dt className="text-[var(--dim)]">{t.commissionDeducted}</dt>
-                <dd className="font-bold">{fmtPi(w.commissionPaidPi)}</dd>
+                <dd className="font-bold">{fmtPi(w.commissionPaidPi, w.network)}</dd>
               </div>
               <div className="flex justify-between">
                 <dt className="text-[var(--dim)]">{t.pendingEscrowNet}</dt>
-                <dd className="font-bold">{fmtPi(w.pendingNetPi)}</dd>
+                <dd className="font-bold">{fmtPi(w.pendingNetPi, w.network)}</dd>
               </div>
               <div className="flex justify-between">
                 <dt className="text-[var(--dim)]">{t.payoutPendingWallet}</dt>
-                <dd className="font-bold">{fmtPi(w.payoutPendingPi)}</dd>
+                <dd className="font-bold">{fmtPi(w.payoutPendingPi, w.network)}</dd>
               </div>
               <div className="flex justify-between">
                 <dt className="text-[var(--dim)]">{t.pendingCountLabel}</dt>
@@ -8029,7 +8173,7 @@ function WalletPanel({
               </div>
             </dl>
             <p className="mt-3 text-xs text-[var(--dim)]">
-              {t.pendingEscrowGross(fmtPi(w.pendingGrossPi))}
+              {t.pendingEscrowGross(fmtPi(w.pendingGrossPi, w.network))}
             </p>
           </div>
 
@@ -8038,13 +8182,13 @@ function WalletPanel({
             <p className="mt-4">
               <span className="block text-sm text-[var(--dim)]">{t.spentTotal}</span>
               <span className="font-display text-4xl font-black text-[var(--gold)]">
-                {fmtPi(w.spentPi)}
+                {fmtPi(w.spentPi, w.network)}
               </span>
             </p>
             <dl className="mt-4 space-y-2 border-t border-[var(--border)] pt-3 text-sm">
               <div className="flex justify-between">
                 <dt className="text-[var(--dim)]">{t.inEscrowNow}</dt>
-                <dd className="font-bold">{fmtPi(w.escrowPi)}</dd>
+                <dd className="font-bold">{fmtPi(w.escrowPi, w.network)}</dd>
               </div>
               <div className="flex justify-between">
                 <dt className="text-[var(--dim)]">{t.boughtPendingLabel}</dt>
@@ -8229,6 +8373,9 @@ function WalletPanel({
               orderId: h.orderId,
               title: h.title,
               amountPi: h.amountPi,
+              network: h.network,
+              commissionPi: h.commissionPi,
+              commissionFreePromo: h.commissionFreePromo,
               statusLabel:
                 h.kind === "escrow"
                   ? (t.paymentStatus[h.status] ?? h.status)
@@ -9671,6 +9818,8 @@ type DemoOrder = {
   amountPi: number;
   commissionPi: number;
   sellerNetPi: number;
+  network: PiNetworkMode;
+  commissionFreePromo: boolean;
   status: Order["status"];
   paymentRef: string;
   deliveryNote: DemoText | null;
@@ -9899,6 +10048,8 @@ function seedDemoOrders(): DemoOrder[] {
       amountPi: 30,
       commissionPi: 3,
       sellerNetPi: 27,
+      network: "testnet",
+      commissionFreePromo: false,
       status: "delivered",
       paymentRef: "demo-pay-7f3a",
       deliveryNote: {
@@ -9962,6 +10113,8 @@ function seedDemoOrders(): DemoOrder[] {
       amountPi: 25,
       commissionPi: 2.5,
       sellerNetPi: 22.5,
+      network: "testnet",
+      commissionFreePromo: false,
       status: "awaiting_delivery",
       paymentRef: "demo-pay-9c21",
       deliveryNote: null,
@@ -10012,6 +10165,8 @@ function seedDemoOrders(): DemoOrder[] {
       amountPi: 15,
       commissionPi: 1.5,
       sellerNetPi: 13.5,
+      network: "testnet",
+      commissionFreePromo: false,
       status: "completed",
       paymentRef: "demo-pay-3b8e",
       deliveryNote: {
@@ -10055,6 +10210,8 @@ function seedDemoOrders(): DemoOrder[] {
       amountPi: 12,
       commissionPi: 1.2,
       sellerNetPi: 10.8,
+      network: "testnet",
+      commissionFreePromo: false,
       status: "awaiting_delivery",
       paymentRef: "demo-pay-5d07",
       deliveryNote: null,
@@ -11121,6 +11278,7 @@ function DemoGigDetail({
   onOrdered: (order: DemoOrder) => void;
 }) {
   const { t, lang } = useI18n();
+  const moneyNetwork = useMoneyNetwork();
   const fav = useFavoriteToggle(gigId);
   const [brief, setBrief] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
@@ -11130,6 +11288,7 @@ function DemoGigDetail({
     amountPi: number;
     commissionPi: number;
     sellerNetPi: number;
+    network?: PiNetworkMode;
   } | null>(null);
   const [created, setCreated] = useState<DemoOrder | null>(null);
 
@@ -11182,6 +11341,8 @@ function DemoGigDetail({
       amountPi: gig.pricePi,
       commissionPi: commission,
       sellerNetPi: sellerNet,
+      network: "testnet",
+      commissionFreePromo: promoFree,
       status: "awaiting_delivery",
       paymentRef,
       deliveryNote: null,
@@ -11287,15 +11448,15 @@ function DemoGigDetail({
           <div className="mt-5 rounded-[var(--radius)] bg-[var(--surface-alt)] p-4">
             <p className="flex items-baseline justify-between">
               <span className="font-semibold">{t.totalPrice}</span>
-              <span className="font-display text-3xl font-black">{fmtPi(gig.pricePi)}</span>
+              <span className="font-display text-3xl font-black">{fmtPi(gig.pricePi, moneyNetwork)}</span>
             </p>
             <p className="mt-2 flex justify-between text-sm text-[var(--dim)]">
               <span>{t.commissionLine}</span>
-              <span>{fmtPi(commission)}</span>
+              <span>{fmtPi(commission, moneyNetwork)}</span>
             </p>
             <p className="flex justify-between text-sm text-[var(--dim)]">
               <span>{t.sellerNetLine}</span>
-              <span>{fmtPi(sellerNet)}</span>
+              <span>{fmtPi(sellerNet, moneyNetwork)}</span>
             </p>
             {promoFree && (
               <p className="mt-2 text-sm font-semibold text-[var(--gold)]">
@@ -11335,7 +11496,7 @@ function DemoGigDetail({
               disabled={payStep != null}
               className="w-full rounded-full bg-[var(--gold)] py-3.5 font-display text-lg font-black text-[#3b1145] disabled:opacity-60"
             >
-              {t.payBtn(fmtPi(gig.pricePi))}
+              {t.payBtn(fmtPi(gig.pricePi, moneyNetwork))}
             </button>
             <p className="text-center text-xs leading-relaxed text-[var(--dim)]">{t.paySimNote}</p>
           </form>
@@ -11800,6 +11961,7 @@ function DemoJobs({
   onOpenProfile: (uid: string) => void;
 }) {
   const { t } = useI18n();
+  const moneyNetwork = useMoneyNetwork();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState<Category>("design");
@@ -11926,7 +12088,7 @@ function DemoJobs({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label htmlFor="demo-job-budget" className="mb-1 block font-semibold">
-                  {t.budgetLabel}
+                  {t.budgetLabel(moneyUnit(moneyNetwork))}
                 </label>
                 <input
                   id="demo-job-budget"
@@ -11996,6 +12158,7 @@ function DemoJobCard({
   onOpenProfile: (uid: string) => void;
 }) {
   const { t, lang } = useI18n();
+  const moneyNetwork = useMoneyNetwork();
   const [showOffers, setShowOffers] = useState(false);
   const [price, setPrice] = useState("");
   const [days, setDays] = useState("3");
@@ -12009,6 +12172,7 @@ function DemoJobCard({
     amountPi: number;
     commissionPi: number;
     sellerNetPi: number;
+    network?: PiNetworkMode;
   } | null>(null);
   const [created, setCreated] = useState<DemoOrder | null>(null);
 
@@ -12078,6 +12242,8 @@ function DemoJobCard({
       amountPi,
       commissionPi,
       sellerNetPi,
+      network: "testnet",
+      commissionFreePromo: promoFree,
       status: "awaiting_delivery",
       paymentRef,
       deliveryNote: null,
@@ -12099,7 +12265,7 @@ function DemoJobCard({
       ),
     });
     setCreated(order);
-    setPayResult({ paymentRef, amountPi, commissionPi, sellerNetPi });
+    setPayResult({ paymentRef, amountPi, commissionPi, sellerNetPi, network: "testnet" });
     setPayStep(4);
   }
 
@@ -12121,7 +12287,7 @@ function DemoJobCard({
         {tx(job.description, lang)}
       </p>
       <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1 font-display font-bold">
-        <span>{t.budgetLine(fmtPi(job.budgetPi))}</span>
+        <span>{t.budgetLine(fmtPi(job.budgetPi, moneyNetwork))}</span>
         <span>{t.durationLine(job.durationDays)}</span>
         <span className="text-[var(--dim)]">{t.offersCount(job.offers.length)}</span>
       </p>
@@ -12179,7 +12345,7 @@ function DemoJobCard({
                 ) : (
                   <strong>@{o.sellerName}</strong>
                 )}
-                <span className="font-display font-black">{t.offerPrice(fmtPi(o.pricePi))}</span>
+                <span className="font-display font-black">{t.offerPrice(fmtPi(o.pricePi, moneyNetwork))}</span>
                 <span className="text-sm text-[var(--dim)]">{t.offerDays(o.deliveryDays)}</span>
                 <span className="text-xs text-[var(--dim)]">{t.offerStatus[o.status]}</span>
               </p>
@@ -12214,7 +12380,7 @@ function DemoJobCard({
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label htmlFor={`demo-offer-price-${job.id}`} className="mb-1 block text-sm font-semibold">
-                      {t.offerPriceLabel}
+                      {t.offerPriceLabel(moneyUnit(moneyNetwork))}
                     </label>
                     <input
                       id={`demo-offer-price-${job.id}`}
@@ -12519,17 +12685,22 @@ function DemoOrderCard({
       <div className="mt-3 grid grid-cols-3 gap-2 text-center text-sm">
         <div className="rounded-xl border border-[var(--border)] py-2.5">
           <span className="block text-xs text-[var(--dim)]">{t.paidInEscrow}</span>
-          <strong className="font-display text-base">{fmtPi(order.amountPi)}</strong>
+          <strong className="font-display text-base">{fmtPi(order.amountPi, order.network)}</strong>
         </div>
         <div className="rounded-xl border border-[var(--border)] py-2.5">
           <span className="block text-xs text-[var(--dim)]">{t.commissionLine}</span>
-          <strong className="font-display text-base">{fmtPi(order.commissionPi)}</strong>
+          <strong className="font-display text-base">{fmtPi(order.commissionPi, order.network)}</strong>
         </div>
         <div className="rounded-xl border border-[var(--border)] py-2.5">
           <span className="block text-xs text-[var(--dim)]">{t.netFreelancer}</span>
-          <strong className="font-display text-base">{fmtPi(order.sellerNetPi)}</strong>
+          <strong className="font-display text-base">{fmtPi(order.sellerNetPi, order.network)}</strong>
         </div>
       </div>
+      {order.commissionFreePromo && (
+        <p className="mt-2 text-sm font-bold text-[var(--gold)]">
+          {t.commissionPromoApplied}
+        </p>
+      )}
       <p className="mt-2 break-all text-xs text-[var(--dim)]">
         {t.paymentRefLabel}{" "}
         <span dir="ltr" className="font-mono">{order.paymentRef}</span>
@@ -12540,6 +12711,9 @@ function DemoOrderCard({
           {
             kind: "escrow",
             amountPi: order.amountPi,
+            network: order.network,
+            commissionPi: order.commissionPi,
+            commissionFreePromo: order.commissionFreePromo,
             statusLabel: t.paymentStatus.simulated ?? "simulated",
             txid: null,
             at: order.createdAt,
@@ -12549,6 +12723,9 @@ function DemoOrderCard({
                 {
                   kind: "payout" as const,
                   amountPi: order.sellerNetPi,
+                  network: order.network,
+                  commissionPi: order.commissionPi,
+                  commissionFreePromo: order.commissionFreePromo,
                   statusLabel: t.payoutStatus.simulated ?? "simulated",
                   txid: null,
                   at: order.completedAt,
@@ -12650,7 +12827,7 @@ function DemoOrderCard({
               }
               className="rounded-full bg-[var(--success)] px-6 py-3 font-display text-base font-bold text-[#052e1b]"
             >
-              {t.approveBtn(fmtPi(order.sellerNetPi))}
+              {t.approveBtn(fmtPi(order.sellerNetPi, order.network))}
             </button>
           ) : (
             <p className="text-sm text-[var(--dim)]">{t.deliveredWaiting}</p>
@@ -12749,7 +12926,8 @@ function DemoWallet({ orders }: { orders: DemoOrder[] }) {
   return (
     <section aria-label={t.nav.wallet} className="mt-5">
       <h2 className="font-display text-2xl font-black">{t.walletTitle}</h2>
-      <p className="mt-1 leading-relaxed text-[var(--dim)]">{t.walletSubtitle}</p>
+      <p className="mt-1 leading-relaxed text-[var(--dim)]">{t.walletSubtitle(moneyUnit("testnet"))}</p>
+      <p className="mt-1 text-sm font-bold text-[var(--gold)]">{t.walletNetworkNote(t.networkNameTestnet)}</p>
       <p className="mt-3 inline-block rounded-full bg-[var(--gold)] px-3 py-1 text-xs font-black text-[#3b1145]">
         {t.demoNote} · @{DEMO_ME.username}
       </p>
@@ -12760,17 +12938,17 @@ function DemoWallet({ orders }: { orders: DemoOrder[] }) {
           <p className="mt-4">
             <span className="block text-sm text-[var(--dim)]">{t.earnedReleased}</span>
             <span className="font-display text-4xl font-black text-[var(--success)]">
-              {fmtPi(w.earnedPi)}
+              {fmtPi(w.earnedPi, "testnet")}
             </span>
           </p>
           <dl className="mt-4 space-y-2 border-t border-[var(--border)] pt-3 text-sm">
             <div className="flex justify-between">
               <dt className="text-[var(--dim)]">{t.commissionDeducted}</dt>
-              <dd className="font-bold">{fmtPi(w.commissionPaidPi)}</dd>
+              <dd className="font-bold">{fmtPi(w.commissionPaidPi, "testnet")}</dd>
             </div>
             <div className="flex justify-between">
               <dt className="text-[var(--dim)]">{t.pendingEscrowNet}</dt>
-              <dd className="font-bold">{fmtPi(w.pendingNetPi)}</dd>
+              <dd className="font-bold">{fmtPi(w.pendingNetPi, "testnet")}</dd>
             </div>
             <div className="flex justify-between">
               <dt className="text-[var(--dim)]">{t.pendingCountLabel}</dt>
@@ -12782,7 +12960,7 @@ function DemoWallet({ orders }: { orders: DemoOrder[] }) {
             </div>
           </dl>
           <p className="mt-3 text-xs text-[var(--dim)]">
-            {t.pendingEscrowGross(fmtPi(w.pendingGrossPi))}
+            {t.pendingEscrowGross(fmtPi(w.pendingGrossPi, "testnet"))}
           </p>
         </div>
 
@@ -12791,13 +12969,13 @@ function DemoWallet({ orders }: { orders: DemoOrder[] }) {
           <p className="mt-4">
             <span className="block text-sm text-[var(--dim)]">{t.spentTotal}</span>
             <span className="font-display text-4xl font-black text-[var(--gold)]">
-              {fmtPi(w.spentPi)}
+              {fmtPi(w.spentPi, "testnet")}
             </span>
           </p>
           <dl className="mt-4 space-y-2 border-t border-[var(--border)] pt-3 text-sm">
             <div className="flex justify-between">
               <dt className="text-[var(--dim)]">{t.inEscrowNow}</dt>
-              <dd className="font-bold">{fmtPi(w.escrowPi)}</dd>
+              <dd className="font-bold">{fmtPi(w.escrowPi, "testnet")}</dd>
             </div>
             <div className="flex justify-between">
               <dt className="text-[var(--dim)]">{t.boughtPendingLabel}</dt>
@@ -12817,6 +12995,9 @@ function DemoWallet({ orders }: { orders: DemoOrder[] }) {
               orderId: o.id,
               title: tx(o.gigTitle, lang),
               amountPi: o.amountPi,
+              network: o.network,
+              commissionPi: o.commissionPi,
+              commissionFreePromo: o.commissionFreePromo,
               statusLabel: t.paymentStatus.simulated ?? "simulated",
               txid: null,
               at: o.createdAt,
@@ -12826,6 +13007,9 @@ function DemoWallet({ orders }: { orders: DemoOrder[] }) {
               orderId: o.id,
               title: tx(o.gigTitle, lang),
               amountPi: o.sellerNetPi,
+              network: o.network,
+              commissionPi: o.commissionPi,
+              commissionFreePromo: o.commissionFreePromo,
               statusLabel: t.payoutStatus.simulated ?? "simulated",
               txid: null,
               at: o.completedAt ?? o.createdAt,

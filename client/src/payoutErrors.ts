@@ -16,6 +16,7 @@ export const PAYOUT_ERROR_CODES = [
   "chain_tx_mismatch",
   "pi_ongoing_payment",
   "pi_payments_disabled",
+  "network_mismatch",
 ] as const;
 export type PayoutErrorCode = (typeof PAYOUT_ERROR_CODES)[number];
 
@@ -39,6 +40,7 @@ export interface PayoutErrorStrings {
   chain_tx_mismatch: string;
   pi_ongoing_payment: string;
   pi_payments_disabled: string;
+  network_mismatch: string;
   piStateLabel: string;
   piRecordedToLabel: string;
   piStateUnreadable: string;

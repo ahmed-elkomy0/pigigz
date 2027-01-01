@@ -180,9 +180,24 @@ const config = {
   version: 3,
   routes: [
     { src: "/(.*)", headers, continue: true },
+    // Hashed assets are immutable; index.html must revalidate so a cached
+    // shell never points at a previous deployment's JS/CSS hashes.
+    {
+      src: "/assets/(.*)",
+      headers: { "Cache-Control": "public, max-age=31536000, immutable" },
+      continue: true,
+    },
+    {
+      src: "/(index\\.html)?",
+      headers: { "Cache-Control": "no-cache" },
+      continue: true,
+    },
     { src: "/actions", dest: "/actions" },
     { handle: "filesystem" },
-    { src: "/(.*)", dest: "/index.html", status: 200 },
+    // SPA fallback for app routes only. A missing /assets/* file must be a
+    // real 404, never index.html masquerading as CSS/JS (which browsers
+    // reject and render unstyled).
+    { src: "/((?!assets/).*)", dest: "/index.html", status: 200 },
   ],
 };
 writeFileSync(join(outDir, "config.json"), `${JSON.stringify(config, null, 2)}\n`);

@@ -1,4 +1,6 @@
-@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@500;700;800;900&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
+/* Fonts load from index.html in parallel; a nested @import here can delay
+   the whole app stylesheet (and leave the page unstyled) if Google Fonts
+   is slow or unreachable in Pi Browser / PiNet. */
 @import "tailwindcss";
 @import "tailwindcss-safe-area";
 @import "@heroui/styles/utilities";

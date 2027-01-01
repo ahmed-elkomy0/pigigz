@@ -1,5 +1,5 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, desc, eq, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { privileged } from "@space/privileged";
 import * as schema from "./schema";
@@ -41,10 +41,12 @@ type PiPlatformPayment = {
   transaction?: { txid: string; verified: boolean } | null;
 };
 
+export type PiNetwork = "testnet" | "mainnet";
+
 async function piConfig(ctx: Ctx): Promise<{
   paymentsEnabled: boolean;
   payoutsEnabled: boolean;
-  network: "testnet" | "mainnet";
+  network: PiNetwork;
 }> {
   return await ctx.executePrivileged(privileged.piConfig, {});
 }
@@ -75,6 +77,17 @@ function roundPi(n: number): number {
   return Math.round(n * 10000) / 10000;
 }
 
+/** Stored order/intent network; legacy rows predate the column and are
+ *  Testnet (no Mainnet money had ever moved before it existed). */
+export function storedNetwork(row: { network?: PiNetwork | null }): PiNetwork {
+  return row.network === "mainnet" ? "mainnet" : "testnet";
+}
+
+/** Notification money label: Testnet money is never a bare π. */
+export function moneyLabel(amount: number, network: PiNetwork): string {
+  return network === "testnet" ? `${amount} Test Pi (Testnet)` : `${amount} π`;
+}
+
 /**
  * Exact money binding (2026-12-29): a Pi payment amount must equal the
  * intent amount to within one stroop (1e-7 Pi, float noise only). The
@@ -102,7 +115,7 @@ export function commissionSplit(amountPi: number): {
 /** Prices carry at most 4 decimal places so escrow math is exact. */
 const pricePiShape = z
   .number()
-  .min(0.1, "السعر الأدنى 0.1 π")
+  .min(0.1, "السعر الأدنى 0.1 Pi/Test Pi")
   .max(100000)
   .refine((n) => Math.abs(n * 10000 - Math.round(n * 10000)) < 1e-6, {
     message: "السعر بحد أقصى 4 أرقام عشرية",
@@ -709,6 +722,7 @@ export const PAYOUT_ERROR_CODES = [
   "chain_tx_mismatch",
   "pi_ongoing_payment",
   "pi_payments_disabled",
+  "network_mismatch",
 ] as const;
 export type PayoutErrorCode = (typeof PAYOUT_ERROR_CODES)[number];
 
@@ -796,6 +810,7 @@ async function fulfillIntent(
     amountPi: intent.amountPi,
     commissionPi: intent.commissionPi,
     sellerNetPi: intent.sellerNetPi,
+    network: storedNetwork(intent),
     paymentRef: intent.piPaymentId,
     piPaymentId: intent.piPaymentId,
     piTxid: intent.piTxid,
@@ -849,8 +864,8 @@ async function fulfillIntent(
       kind: "new_order",
       title: "طلب جديد على خدمتك",
       titleEn: "New order on your gig",
-      body: `${intent.buyerName} طلب «${gig.title}» مقابل ${intent.amountPi} π`,
-      bodyEn: `${intent.buyerName} ordered “${gig.title}” for ${intent.amountPi} π`,
+      body: `${intent.buyerName} طلب «${gig.title}» مقابل ${moneyLabel(intent.amountPi, storedNetwork(intent))}`,
+      bodyEn: `${intent.buyerName} ordered “${gig.title}” for ${moneyLabel(intent.amountPi, storedNetwork(intent))}`,
       refType: "order",
       refId: orderId,
     });
@@ -928,8 +943,8 @@ async function fulfillIntent(
       await notifyAdmin(ctx, {
         title: "استرداد مستحق: دفعة مكررة على عرض",
         titleEn: "Refund owed: duplicate offer payment",
-        body: `الطلب #${refundOrderId} محتاج استرداد ${intent.amountPi} π للعميل`,
-        bodyEn: `Order #${refundOrderId} needs a ${intent.amountPi} π buyer refund`,
+        body: `الطلب #${refundOrderId} محتاج استرداد ${moneyLabel(intent.amountPi, storedNetwork(intent))} للعميل`,
+        bodyEn: `Order #${refundOrderId} needs a ${moneyLabel(intent.amountPi, storedNetwork(intent))} buyer refund`,
         refId: refundOrderId,
       });
       ctx.invalidateQueries();
@@ -977,8 +992,8 @@ async function fulfillIntent(
       kind: "new_order",
       title: "طلب جديد على عرضك",
       titleEn: "New order on your offer",
-      body: `${intent.buyerName} قبل عرضك على «${req.title}» مقابل ${intent.amountPi} π`,
-      bodyEn: `${intent.buyerName} accepted your offer on “${req.title}” for ${intent.amountPi} π`,
+      body: `${intent.buyerName} قبل عرضك على «${req.title}» مقابل ${moneyLabel(intent.amountPi, storedNetwork(intent))}`,
+      bodyEn: `${intent.buyerName} accepted your offer on “${req.title}” for ${moneyLabel(intent.amountPi, storedNetwork(intent))}`,
       refType: "order",
       refId: orderId,
     });
@@ -1156,6 +1171,21 @@ async function attemptPayout(ctx: Ctx, orderId: number): Promise<void> {
     }
 
     const cfg = await piConfig(ctx);
+    // Network binding: escrow paid on Testnet must never release Mainnet
+    // Pi (or vice versa) if the deployment env is flipped later.
+    if (!simOrder && storedNetwork(order) !== cfg.network) {
+      await db
+        .update(schema.orders)
+        .set({
+          payoutStatus: "failed",
+          payoutError: payoutErrorCode(
+            "network_mismatch",
+            `${storedNetwork(order)}!=${cfg.network}`,
+          ),
+        })
+        .where(eq(schema.orders.id, orderId));
+      return;
+    }
     if (!cfg.paymentsEnabled) {
       if (!simOrder) {
         await db
@@ -1535,6 +1565,13 @@ async function attemptRefund(ctx: Ctx, orderId: number): Promise<void> {
     if (!(amount > 0) || amount > order.amountPi + 1e-7)
       throw new Error("invalid_refund_amount");
     const cfg = await piConfig(ctx);
+    if (storedNetwork(order) !== cfg.network)
+      throw new Error(
+        payoutErrorCode(
+          "network_mismatch",
+          `${storedNetwork(order)}!=${cfg.network}`,
+        ),
+      );
     if (!cfg.payoutsEnabled) throw new Error("payout_pending_seed");
     const buyerRows = await db
       .select()
@@ -1711,8 +1748,8 @@ async function attemptRefund(ctx: Ctx, orderId: number): Promise<void> {
         kind: "refund",
         title: "تم رد مبلغ طلبك",
         titleEn: "Your order was refunded",
-        body: `${amount} π رجعت لمحفظتك عن الطلب #${orderId}`,
-        bodyEn: `${amount} π was refunded to your wallet for order #${orderId}`,
+        body: `${moneyLabel(amount, storedNetwork(order))} رجعت لمحفظتك عن الطلب #${orderId}`,
+        bodyEn: `${moneyLabel(amount, storedNetwork(order))} was refunded to your wallet for order #${orderId}`,
         refType: "order",
         refId: orderId,
       });
@@ -1784,6 +1821,8 @@ const orderShape = z.object({
   amountPi: z.number(),
   commissionPi: z.number(),
   sellerNetPi: z.number(),
+  network: z.enum(["testnet", "mainnet"]),
+  commissionFreePromo: z.boolean(),
   status: orderStatusEnum,
   paymentRef: z.string(),
   paymentStatus: z.enum([
@@ -2119,6 +2158,7 @@ export const Actions = {
       amountPi: z.number(),
       commissionPi: z.number(),
       sellerNetPi: z.number(),
+      network: z.enum(["testnet", "mainnet"]),
     }),
     privileged: [privileged.piConfig],
     async handler(ctx, args) {
@@ -2152,6 +2192,7 @@ export const Actions = {
           amountPi,
           commissionPi,
           sellerNetPi,
+          network: "testnet" as const,
           paymentRef,
           paymentCompletedAt: new Date(),
         })
@@ -2163,13 +2204,13 @@ export const Actions = {
         kind: "new_order",
         title: "طلب جديد على خدمتك",
         titleEn: "New order on your gig",
-        body: `${user.username} طلب «${gig.title}» مقابل ${amountPi} π`,
-        bodyEn: `${user.username} ordered “${gig.title}” for ${amountPi} π`,
+        body: `${user.username} طلب «${gig.title}» مقابل ${moneyLabel(amountPi, "testnet")}`,
+        bodyEn: `${user.username} ordered “${gig.title}” for ${moneyLabel(amountPi, "testnet")}`,
         refType: "order",
         refId: inserted.id,
       });
       ctx.invalidateQueries();
-      return { id: inserted.id, paymentRef, amountPi, commissionPi, sellerNetPi };
+      return { id: inserted.id, paymentRef, amountPi, commissionPi, sellerNetPi, network: "testnet" as const };
     },
   }),
 
@@ -2233,6 +2274,12 @@ export const Actions = {
             amountPi: o.amountPi,
             commissionPi: o.commissionPi,
             sellerNetPi: o.sellerNetPi,
+            network: storedNetwork(o),
+            commissionFreePromo:
+              o.commissionFreePromo === 1 ||
+              (o.status === "completed" &&
+                o.commissionPi === 0 &&
+                amountsEqual(o.sellerNetPi, o.amountPi)),
             status: o.status,
             paymentRef: o.paymentRef,
             paymentStatus: o.paymentStatus,
@@ -2373,6 +2420,7 @@ export const Actions = {
           completedAt: new Date(),
           commissionPi,
           sellerNetPi,
+          commissionFreePromo: promo ? 1 : 0,
         })
         .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, "delivered")))
         .returning({ id: schema.orders.id });
@@ -2390,8 +2438,8 @@ export const Actions = {
         kind: "order_approved",
         title: "تم اعتماد طلبك",
         titleEn: "Your order was approved",
-        body: `${user.username} اعتمد «${order.title ?? "طلبك"}» — ${sellerNetPi} π في طريقها لمحفظتك`,
-        bodyEn: `${user.username} approved “${order.title ?? "your order"}” — ${sellerNetPi} π is on its way to your wallet`,
+        body: `${user.username} اعتمد «${order.title ?? "طلبك"}» — ${moneyLabel(sellerNetPi, storedNetwork(order))} في طريقها لمحفظتك${promo ? " (عمولة صفر — برومو أول 3 طلبات)" : ""}`,
+        bodyEn: `${user.username} approved “${order.title ?? "your order"}” — ${moneyLabel(sellerNetPi, storedNetwork(order))} is on its way to your wallet${promo ? " (0 commission — first-3-orders promo)" : ""}`,
         refType: "order",
         refId: order.id,
       });
@@ -2455,6 +2503,8 @@ export const Actions = {
       )
         return { ok: true, piCancelled: false };
       const cfg = await piConfig(ctx);
+      if (storedNetwork(order) !== cfg.network)
+        throw new Error(payoutErrorCode("network_mismatch"));
       if (!cfg.paymentsEnabled)
         throw new Error(payoutErrorCode("pi_payments_disabled"));
       if (!cfg.payoutsEnabled)
@@ -2507,8 +2557,8 @@ export const Actions = {
         await notifyAdmin(ctx, {
           title: "طلب إلغاء واسترداد محتاج حسم",
           titleEn: "Cancellation/refund request needs resolution",
-          body: `الطلب #${order.id} (${order.amountPi} π) بقى في نزاع`,
-          bodyEn: `Order #${order.id} (${order.amountPi} π) is now disputed`,
+          body: `الطلب #${order.id} (${moneyLabel(order.amountPi, storedNetwork(order))}) بقى في نزاع`,
+          bodyEn: `Order #${order.id} (${moneyLabel(order.amountPi, storedNetwork(order))}) is now disputed`,
           refId: order.id,
         });
         await notify(ctx, {
@@ -2554,8 +2604,8 @@ export const Actions = {
       await notifyAdmin(ctx, {
         title: "نزاع جديد محتاج حسم",
         titleEn: "New dispute needs resolution",
-        body: `الطلب #${order.id} (${order.amountPi} π) في نزاع والمبلغ محجوز`,
-        bodyEn: `Order #${order.id} (${order.amountPi} π) is disputed, escrow held`,
+        body: `الطلب #${order.id} (${moneyLabel(order.amountPi, storedNetwork(order))}) في نزاع والمبلغ محجوز`,
+        bodyEn: `Order #${order.id} (${moneyLabel(order.amountPi, storedNetwork(order))}) is disputed, escrow held`,
         refId: order.id,
       });
       await notify(ctx, {
@@ -2604,8 +2654,12 @@ export const Actions = {
             status: "completed",
             completedAt: new Date(),
             ...(promo
-              ? { commissionPi: 0, sellerNetPi: order.amountPi }
-              : {}),
+              ? {
+                  commissionPi: 0,
+                  sellerNetPi: order.amountPi,
+                  commissionFreePromo: 1,
+                }
+              : { commissionFreePromo: 0 }),
           })
           .where(and(eq(schema.orders.id, args.orderId), eq(schema.orders.status, "disputed")))
           .returning({ id: schema.orders.id });
@@ -2658,8 +2712,8 @@ export const Actions = {
           kind: "refund",
           title: "الاسترداد بتاعك قيد التنفيذ",
           titleEn: "Your refund is being processed",
-          body: `${order.amountPi} π هترجع لمحفظتك عن الطلب #${order.id}`,
-          bodyEn: `${order.amountPi} π will be refunded to your wallet for order #${order.id}`,
+          body: `${moneyLabel(order.amountPi, storedNetwork(order))} هترجع لمحفظتك عن الطلب #${order.id}`,
+          bodyEn: `${moneyLabel(order.amountPi, storedNetwork(order))} will be refunded to your wallet for order #${order.id}`,
           refType: "order",
           refId: order.id,
         });
@@ -3212,14 +3266,17 @@ export const Actions = {
           bodyEn: z.string().nullable(),
           refType: z.enum(["order", "job_request", "suggestion_thread"]).nullable(),
           refId: z.number().nullable(),
+          network: z.enum(["testnet", "mainnet"]),
           read: z.boolean(),
           createdAt: z.string(),
         }),
       ),
       unreadCount: z.number(),
     }),
+    privileged: [privileged.piConfig],
     async handler(ctx, args) {
       const user = await requirePiUser(ctx, args.auth);
+      const cfg = await piConfig(ctx);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -3227,6 +3284,18 @@ export const Actions = {
         .where(eq(schema.notifications.userPiUid, user.piUid))
         .orderBy(desc(schema.notifications.id))
         .limit(args.limit);
+      const orderIds = rows
+        .filter((n) => n.refType === "order" && n.refId != null)
+        .map((n) => n.refId as number);
+      const orderRows = orderIds.length
+        ? await db
+            .select()
+            .from(schema.orders)
+            .where(inArray(schema.orders.id, orderIds))
+        : [];
+      const networkByOrder = new Map(
+        orderRows.map((o) => [o.id, storedNetwork(o)]),
+      );
       return {
         notifications: rows.map((n) => ({
           id: n.id,
@@ -3237,6 +3306,10 @@ export const Actions = {
           bodyEn: n.bodyEn,
           refType: n.refType,
           refId: n.refId,
+          network:
+            n.refType === "order" && n.refId != null
+              ? (networkByOrder.get(n.refId) ?? cfg.network)
+              : cfg.network,
           read: n.read === 1,
           createdAt: n.createdAt.toISOString(),
         })),
@@ -3754,7 +3827,7 @@ export const Actions = {
       title: z.string().trim().min(3, "العنوان قصير جدًا").max(90),
       description: z.string().trim().min(10, "اكتب وصفًا أوضح لطلب الشغل").max(1500),
       category: categoryEnum,
-      budgetPi: z.number().min(0.1, "الميزانية الأدنى 0.1 π").max(100000),
+      budgetPi: z.number().min(0.1, "الميزانية الأدنى 0.1 Pi/Test Pi").max(100000),
       durationDays: z.number().int().min(1).max(180),
     }),
     response: z.object({ id: z.number() }),
@@ -3879,8 +3952,10 @@ export const Actions = {
       message: z.string().trim().min(5, "اكتب رسالة مختصرة للعميل").max(800),
     }),
     response: z.object({ id: z.number() }),
+    privileged: [privileged.piConfig],
     async handler(ctx, args) {
       const user = await requirePiUser(ctx, args.auth);
+      const cfg = await piConfig(ctx);
       const db = ctx.db<typeof schema>();
       const reqRows = await db
         .select()
@@ -3921,8 +3996,8 @@ export const Actions = {
         kind: "new_offer",
         title: "عرض جديد على طلب شغلك",
         titleEn: "New offer on your job request",
-        body: `${user.username} قدّم عرض بـ ${roundPi(args.pricePi)} π على «${req.title}»`,
-        bodyEn: `${user.username} offered ${roundPi(args.pricePi)} π on “${req.title}”`,
+        body: `${user.username} قدّم عرض بـ ${moneyLabel(roundPi(args.pricePi), cfg.network)} على «${req.title}»`,
+        bodyEn: `${user.username} offered ${moneyLabel(roundPi(args.pricePi), cfg.network)} on “${req.title}”`,
         refType: "job_request",
         refId: req.id,
       });
@@ -3941,6 +4016,7 @@ export const Actions = {
       amountPi: z.number(),
       commissionPi: z.number(),
       sellerNetPi: z.number(),
+      network: z.enum(["testnet", "mainnet"]),
     }),
     privileged: [privileged.piConfig],
     async handler(ctx, args) {
@@ -3997,6 +4073,7 @@ export const Actions = {
             amountPi,
             commissionPi,
             sellerNetPi,
+            network: "testnet" as const,
             paymentRef,
             paymentCompletedAt: new Date(),
           })
@@ -4024,8 +4101,8 @@ export const Actions = {
         kind: "new_order",
         title: "طلب جديد على عرضك",
         titleEn: "New order on your offer",
-        body: `${user.username} قبل عرضك على «${req.title}» مقابل ${amountPi} π`,
-        bodyEn: `${user.username} accepted your offer on “${req.title}” for ${amountPi} π`,
+        body: `${user.username} قبل عرضك على «${req.title}» مقابل ${moneyLabel(amountPi, "testnet")}`,
+        bodyEn: `${user.username} accepted your offer on “${req.title}” for ${moneyLabel(amountPi, "testnet")}`,
         refType: "order",
         refId: inserted.id,
       });
@@ -4036,15 +4113,17 @@ export const Actions = {
         amountPi,
         commissionPi,
         sellerNetPi,
+        network: "testnet" as const,
       };
     },
   }),
 
   getWallet: defineAction({
     description:
-      "Returns the signed-in user's wallet dashboard: as a freelancer their released earnings, commission deducted, escrow pending and completed/pending counts; as a client their spending and order counts. All amounts in Pi.",
+      "Returns the signed-in user's wallet dashboard for the server's current network: as a freelancer their released earnings, commission deducted, escrow pending and completed/pending counts; as a client their spending and order counts. History keeps every network, each entry labeled with its own network and commission/promo state.",
     request: z.object({ auth: piAuthShape }),
     response: z.object({
+      network: z.enum(["testnet", "mainnet"]),
       earnedPi: z.number(),
       commissionPaidPi: z.number(),
       pendingNetPi: z.number(),
@@ -4067,14 +4146,19 @@ export const Actions = {
           orderId: z.number(),
           title: z.string(),
           amountPi: z.number(),
+          network: z.enum(["testnet", "mainnet"]),
+          commissionPi: z.number(),
+          commissionFreePromo: z.boolean(),
           status: z.string(),
           txid: z.string().nullable(),
           at: z.string(),
         }),
       ),
     }),
+    privileged: [privileged.piConfig],
     async handler(ctx, args) {
       const user = await requirePiUser(ctx, args.auth);
+      const cfg = await piConfig(ctx);
       const db = ctx.db<typeof schema>();
       const userRows = await db
         .select()
@@ -4082,8 +4166,12 @@ export const Actions = {
         .where(eq(schema.users.id, user.id))
         .limit(1);
       const orderRows = await db.select().from(schema.orders);
-      const sold = orderRows.filter((o) => o.sellerPiUid === user.piUid);
-      const bought = orderRows.filter((o) => o.buyerPiUid === user.piUid);
+      const allSold = orderRows.filter((o) => o.sellerPiUid === user.piUid);
+      const allBought = orderRows.filter((o) => o.buyerPiUid === user.piUid);
+      // Totals never mix Test Pi with real Pi: they cover only the
+      // server's current network. History below keeps both, labeled.
+      const sold = allSold.filter((o) => storedNetwork(o) === cfg.network);
+      const bought = allBought.filter((o) => storedNetwork(o) === cfg.network);
       const soldDone = sold.filter((o) => o.status === "completed");
       const soldPending = sold.filter(
         (o) =>
@@ -4103,23 +4191,34 @@ export const Actions = {
         o.title ??
         gigRows.find((g) => g.id === o.gigId)?.title ??
         "خدمة محذوفة";
+      const promoOf = (o: (typeof orderRows)[number]) =>
+        o.commissionFreePromo === 1 ||
+        (o.status === "completed" &&
+          o.commissionPi === 0 &&
+          amountsEqual(o.sellerNetPi, o.amountPi));
       const history = [
-        ...bought.map((o) => ({
+        ...allBought.map((o) => ({
           kind: "escrow" as const,
           orderId: o.id,
           title: gigTitle(o),
           amountPi: o.amountPi,
+          network: storedNetwork(o),
+          commissionPi: o.commissionPi,
+          commissionFreePromo: promoOf(o),
           status: o.paymentStatus as string,
           txid: o.piTxid ?? null,
           at: (o.paymentCompletedAt ?? o.createdAt).toISOString(),
         })),
-        ...sold
+        ...allSold
           .filter((o) => o.status === "completed" && o.payoutStatus)
           .map((o) => ({
             kind: "payout" as const,
             orderId: o.id,
             title: gigTitle(o),
             amountPi: o.sellerNetPi,
+            network: storedNetwork(o),
+            commissionPi: o.commissionPi,
+            commissionFreePromo: promoOf(o),
             status: o.payoutStatus as string,
             txid: o.payoutTxid ?? null,
             at: (
@@ -4133,6 +4232,7 @@ export const Actions = {
         .sort((a, b) => b.at.localeCompare(a.at))
         .slice(0, 50);
       return {
+        network: cfg.network,
         history,
         earnedPi: roundPi(soldDone.reduce((s, o) => s + o.sellerNetPi, 0)),
         payoutPendingPi: roundPi(
@@ -4311,6 +4411,7 @@ export const Actions = {
       amountPi: z.number(),
       commissionPi: z.number(),
       sellerNetPi: z.number(),
+      network: z.enum(["testnet", "mainnet"]),
       memo: z.string(),
     }),
     privileged: [privileged.piConfig],
@@ -4375,7 +4476,7 @@ export const Actions = {
         brief = req.description;
         memoTitle = req.title;
       }
-      if (amountPi < 0.1) throw new Error("المبلغ أقل من الحد الأدنى للدفع 0.1 π");
+      if (amountPi < 0.1) throw new Error("المبلغ أقل من الحد الأدنى للدفع 0.1 Pi/Test Pi");
       // Stale-intent expiry (2026-12-29): an intent abandoned before any
       // Pi payment existed (app closed, sheet dismissed without callback)
       // used to block its offer forever. After 30 minutes with no Pi
@@ -4423,6 +4524,7 @@ export const Actions = {
           (d) =>
             d.brief === brief &&
             amountsEqual(d.amountPi, amountPi) &&
+            storedNetwork(d) === cfg.network &&
             d.createdAt > staleIntentBefore,
         );
         if (same)
@@ -4431,6 +4533,7 @@ export const Actions = {
             amountPi: same.amountPi,
             commissionPi: same.commissionPi,
             sellerNetPi: same.sellerNetPi,
+            network: cfg.network,
             memo: `PiGigz: ${memoTitle}`.slice(0, 120),
           };
       }
@@ -4449,6 +4552,7 @@ export const Actions = {
           amountPi,
           commissionPi,
           sellerNetPi,
+          network: cfg.network,
           sellerPiUid,
         })
         .returning({ id: schema.paymentIntents.id });
@@ -4463,6 +4567,7 @@ export const Actions = {
         amountPi,
         commissionPi,
         sellerNetPi,
+        network: cfg.network,
         memo: `PiGigz: ${memoTitle}`.slice(0, 120),
       };
     },
@@ -4477,7 +4582,7 @@ export const Actions = {
       paymentId: z.string().trim().min(1).max(128),
     }),
     response: okResponse,
-    privileged: [privileged.piApi],
+    privileged: [privileged.piConfig, privileged.piApi],
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       // Timeout fix (2026-11-26): the three reads below are independent —
       // verify the user token (Pi v2/me, up to 8s), load the payment intent
@@ -4503,6 +4608,9 @@ export const Actions = {
         throw new Error("الدفعة دي اكتملت واتحوّلت لطلب قبل كده");
       if (intent.piPaymentId && intent.piPaymentId !== args.paymentId)
         throw new Error("معرّف الدفعة مش متطابق مع نية الدفع");
+      const cfg = await piConfig(ctx);
+      if (!cfg.paymentsEnabled || storedNetwork(intent) !== cfg.network)
+        throw new Error("network_mismatch");
 
       if (payment.direction !== "user_to_app")
         throw new Error("اتجاه الدفعة مش من العميل للتطبيق");
@@ -4578,8 +4686,9 @@ export const Actions = {
       amountPi: z.number(),
       commissionPi: z.number(),
       sellerNetPi: z.number(),
+      network: z.enum(["testnet", "mainnet"]),
     }),
-    privileged: [privileged.piApi],
+    privileged: [privileged.piConfig, privileged.piApi],
     async handler(ctx, args) {
       // Timeout fix (2026-11-26): same as approvePayment — verify the user
       // token, load the payment intent, and fetch the payment from Pi in
@@ -4607,8 +4716,12 @@ export const Actions = {
           amountPi: intent.amountPi,
           commissionPi: intent.commissionPi,
           sellerNetPi: intent.sellerNetPi,
+          network: storedNetwork(intent),
         };
       }
+      const cfg = await piConfig(ctx);
+      if (!cfg.paymentsEnabled || storedNetwork(intent) !== cfg.network)
+        throw new Error("network_mismatch");
       if (intent.piPaymentId && intent.piPaymentId !== args.paymentId)
         throw new Error("معرّف الدفعة مش متطابق مع نية الدفع");
 
@@ -4668,6 +4781,7 @@ export const Actions = {
         amountPi: intent.amountPi,
         commissionPi: intent.commissionPi,
         sellerNetPi: intent.sellerNetPi,
+        network: storedNetwork(intent),
       };
     },
   }),
@@ -4780,8 +4894,11 @@ export const Actions = {
             .limit(1);
       }
       const intent = intentRows[0];
+      if (intent && storedNetwork(intent) !== cfg.network)
+        throw new Error("network_mismatch");
       const intentMatches =
         intent != null &&
+        storedNetwork(intent) === cfg.network &&
         intent.buyerPiUid === user.piUid &&
         amountsEqual(payment.amount, intent.amountPi) &&
         Number(payment.metadata?.intentId) === intent.id &&
@@ -4817,6 +4934,7 @@ export const Actions = {
               amountPi: amount,
               commissionPi: 0,
               sellerNetPi: 0,
+              network: cfg.network,
               status: "cancelled",
               paymentRef: args.paymentId,
               piPaymentId: args.paymentId,
@@ -4844,8 +4962,8 @@ export const Actions = {
           await notifyAdmin(ctx, {
             title: "استرداد مستحق: دفعة بدون طلب",
             titleEn: "Refund owed: payment with no order",
-            body: `الطلب #${row.id} محتاج استرداد ${amount} π للعميل ${user.username}`,
-            bodyEn: `Order #${row.id} needs a ${amount} π refund to ${user.username}`,
+            body: `الطلب #${row.id} محتاج استرداد ${moneyLabel(amount, cfg.network)} للعميل ${user.username}`,
+            bodyEn: `Order #${row.id} needs a ${moneyLabel(amount, cfg.network)} refund to ${user.username}`,
             refId: row.id,
           });
           return row.id;
@@ -4936,7 +5054,7 @@ export const Actions = {
 
   getStats: defineAction({
     description:
-      "Returns marketplace totals: active gigs, orders, completed orders, completed Pi volume, and commission earned.",
+      "Returns marketplace totals for the server's current network: active gigs, orders, completed orders, completed volume, and commission earned (Test Pi and real Pi are never summed together).",
     request: z.object({}),
     response: z.object({
       gigCount: z.number(),
@@ -4944,15 +5062,21 @@ export const Actions = {
       completedCount: z.number(),
       volumePi: z.number(),
       commissionPi: z.number(),
+      network: z.enum(["testnet", "mainnet"]),
     }),
+    privileged: [privileged.piConfig],
     async handler(ctx) {
+      const cfg = await piConfig(ctx);
       const db = ctx.db<typeof schema>();
       const [gigRows, orderRows] = await Promise.all([
         db.select().from(schema.gigs),
         db.select().from(schema.orders),
       ]);
       const completed = orderRows.filter(
-        (o) => o.status === "completed" && isVerifiedPaidOrder(o),
+        (o) =>
+          o.status === "completed" &&
+          isVerifiedPaidOrder(o) &&
+          storedNetwork(o) === cfg.network,
       );
       return {
         gigCount: gigRows.filter((g) => g.status === "active").length,
@@ -4960,6 +5084,7 @@ export const Actions = {
         completedCount: completed.length,
         volumePi: roundPi(completed.reduce((s, o) => s + o.amountPi, 0)),
         commissionPi: roundPi(completed.reduce((s, o) => s + o.commissionPi, 0)),
+        network: cfg.network,
       };
     },
   }),

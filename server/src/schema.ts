@@ -129,6 +129,12 @@ export const orders = sqliteTable("orders", {
   amountPi: real("amount_pi").notNull(),
   commissionPi: real("commission_pi").notNull(),
   sellerNetPi: real("seller_net_pi").notNull(),
+  /** Network this order's money actually moved on. Stored per order so a
+   *  receipt never derives Testnet/Mainnet from the current hostname or
+   *  server env (the Mainnet domain can be running Testnet payments). */
+  network: text("network", { enum: ["testnet", "mainnet"] }),
+  /** 1 when the first-3-orders promo waived commission on this order. */
+  commissionFreePromo: integer("commission_free_promo").notNull().default(0),
   status: text("status", {
     enum: ["awaiting_delivery", "delivered", "completed", "cancelled", "disputed"],
   })
@@ -218,6 +224,8 @@ export const paymentIntents = sqliteTable("payment_intents", {
   amountPi: real("amount_pi").notNull(),
   commissionPi: real("commission_pi").notNull(),
   sellerNetPi: real("seller_net_pi").notNull(),
+  /** Network quoted at prepare time; approval/completion must match it. */
+  network: text("network", { enum: ["testnet", "mainnet"] }),
   sellerPiUid: text("seller_pi_uid"),
   piPaymentId: text("pi_payment_id").unique(),
   piTxid: text("pi_txid").unique(),
