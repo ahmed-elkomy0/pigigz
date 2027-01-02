@@ -90,6 +90,28 @@ if (await stat(PUBLIC_DIR).then((s) => s.isDirectory()).catch(() => false)) {
   await cp(PUBLIC_DIR, OUTDIR, { recursive: true });
 }
 
+// Approved Pi Next demo video, hosted permanently at /demo.mp4 on the app
+// domain. It is stored base64-encoded in demo.mp4.b64.partNN chunks so it
+// can travel through text-only Git pushes; decode the concatenated chunks
+// here to the exact approved MP4 and do not ship the chunks alongside it.
+{
+  const { readdir } = await import("node:fs/promises");
+  const partNames = (await readdir(OUTDIR).catch(() => []))
+    .filter((name) => /^demo\.mp4\.b64\.part\d+$/.test(name))
+    .sort();
+  if (partNames.length > 0) {
+    let encoded = "";
+    for (const name of partNames) {
+      encoded += await readFile(join(OUTDIR, name), "utf8");
+      await rm(join(OUTDIR, name), { force: true });
+    }
+    await Bun.write(
+      join(OUTDIR, "demo.mp4"),
+      Buffer.from(encoded.replace(/\s+/g, ""), "base64"),
+    );
+  }
+}
+
 if (needsPdfjsAssets) {
   // The pdf.js assets ship inside the @hatch/space-sdk package; locate them
   // relative to its installed build module so this works from node_modules
